@@ -1,0 +1,99 @@
+# Release を出す。
+# - ボタン: Actions → Release → Run workflow（main で押す）。版は空なら Cargo.toml の版（例 v0.1.0）。
+#   その時点の main から Windows 版を作って確かめ、Release を作って exe と .sha256 を添える。
+# - GitHub の画面で Release を公開したときも、そのタグの commit から作った exe を添える。
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 版の名前（空なら Cargo.toml の版。例 v0.1.0）
+        required: false
+        default: ""
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: main で押されたか確かめる
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Release は main から出します（いまは ${GITHUB_REF}）"
+          exit 1
+      - name: 版を決める
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.tag }}
+          PUBLISHED: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -n "$PUBLISHED" ]; then
+            tag="$PUBLISHED"
+          elif [ -n "$INPUT" ]; then
+            tag="$INPUT"
+          else
+            v=$(gh api "repos/${{ github.repository }}/contents/Cargo.toml?ref=${{ github.sha }}" --jq .content | base64 -d \
+              | awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); sub(/version=/,""); print; exit}')
+            tag="v$v"
+          fi
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "::error::版の名前「$tag」は v1.2.3 の形にしてください"; exit 1
+          fi
+          if [ -z "$PUBLISHED" ] && gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "::error::Release「$tag」はもうあります。版を上げてから押してください"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "版: $tag"
+
+  windows:
+    needs: check
+    uses: ./.github/workflows/windows.yml
+
+  publish:
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: GlanceBoard-windows
+          path: dist
+      - name: Release を作って exe を添える
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          exe="GlanceBoard-${TAG}-windows-x64.exe"
+          mv GlanceBoard.exe "$exe"
+          sha256sum "$exe" > "$exe.sha256"
+          cat "$exe.sha256"
+          if [ "${{ github.event_name }}" = "release" ]; then
+            gh release upload "$TAG" "$exe" "$exe.sha256" --clobber --repo "$REPO"
+          else
+            cat > notes.md <<NOTES
+          ## ダウンロード（Windows）
+          - \`$exe\` を落として、そのまま起動します（インストールは要りません）。
+          - 署名していないので、初めは「Windows によって PC が保護されました」と出ることがあります。そのときは「詳細情報」→「実行」を押してください。
+          - \`$exe.sha256\` は、ファイルが壊れていないかを確かめるための値です。
+          NOTES
+            gh release create "$TAG" "$exe" "$exe.sha256" --repo "$REPO" --target "${{ github.sha }}" \
+              --title "GlanceBoard $TAG" --notes-file notes.md --generate-notes
+          fi
+          gh release view "$TAG" --repo "$REPO" --json url,assets --jq '.url, (.assets[].name)'

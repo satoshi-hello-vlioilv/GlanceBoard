@@ -17,7 +17,7 @@
 
 ## 使う
 
-Windows は、[Releases](https://github.com/satoshi-hello-vlioilv/GlanceBoard/releases) の `GlanceBoard-v（版）-windows-x64.exe` を落としてそのまま起こします（インストールは要りません）。署名していないので、初めは「Windows によって PC が保護されました」と出ることがあります。そのときは「詳細情報」→「実行」。Release を公開すると、CI がそのタグの commit から exe を作り、起動を確かめてから添えます。
+Windows は、[Releases](https://github.com/satoshi-hello-vlioilv/GlanceBoard/releases) の `GlanceBoard-v（版）-windows-x64.exe` を落としてそのまま起こします（インストールは要りません）。署名していないので、初めは「Windows によって PC が保護されました」と出ることがあります。そのときは「詳細情報」→「実行」。Release は、Actions の「Release」→「Run workflow」（main）で出します。その時点の main から exe を作って起動を確かめ、Release を作って exe と .sha256 を添えます（版は Cargo.toml の版。GitHub の画面で Release を公開したときも exe を添えます）。
 
 自分で作るとき:
 

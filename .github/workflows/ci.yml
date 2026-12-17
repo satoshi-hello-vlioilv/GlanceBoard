@@ -5,9 +5,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # Release を公開したら、そのタグの commit から Windows 版を作って Release に添える（下の release）
-  release:
-    types: [published]
 
 permissions:
   contents: read
@@ -55,65 +52,6 @@ jobs:
           path: ${{ runner.temp }}/shots/
           if-no-files-found: ignore
 
+  # Windows 版の作りと確かめは windows.yml（Release と同じもの）
   windows:
-    runs-on: windows-latest
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      # このリポジトリは SHA-256 の git。actions/checkout は 64 字の commit を名前と取り違えるので、git で直に取り出す
-      - name: 取り出す（SHA-256 の git）
-        shell: bash
-        env:
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          git init -q --object-format=sha256 .
-          git remote add origin "https://github.com/${{ github.repository }}"
-          git fetch -q --depth 1 origin "$SHA"
-          git checkout -q FETCH_HEAD
-          git log -1 --format='%H %s'
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: Swatinem/rust-cache@v2
-      - name: 試験（Windows）
-        run: cargo test --locked --workspace
-      - name: exe を作る
-        run: cargo build --release --locked -p glanceboard
-      - name: 起動の確かめ（窓が開いて 20 秒落ちない）
-        run: |
-          $env:GB_HOME = "$env:RUNNER_TEMP\gb-home"
-          $p = Start-Process -FilePath "target\release\GlanceBoard.exe" -PassThru
-          Start-Sleep -Seconds 20
-          if ($p.HasExited) { Write-Host "起動してすぐ終わりました（終わりの番号 $($p.ExitCode)）"; exit 1 }
-          Stop-Process -Id $p.Id -Force
-          Write-Host "起動して 20 秒動いていました"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GlanceBoard-windows
-          path: target/release/GlanceBoard.exe
-          if-no-files-found: error
-
-  # Release を公開したときだけ: 上で作って確かめた exe を、版の名前を付けて Release に添える
-  release:
-    if: github.event_name == 'release'
-    needs: windows
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: GlanceBoard-windows
-          path: dist
-      - name: Release に添える
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          cd dist
-          exe="GlanceBoard-${TAG}-windows-x64.exe"
-          mv GlanceBoard.exe "$exe"
-          sha256sum "$exe" > "$exe.sha256"
-          cat "$exe.sha256"
-          gh release upload "$TAG" "$exe" "$exe.sha256" --clobber --repo "${{ github.repository }}"
+    uses: ./.github/workflows/windows.yml
