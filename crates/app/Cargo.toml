@@ -1,0 +1,38 @@
+[package]
+name = "glanceboard"
+description = "GlanceBoard の画面（GPUI）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# 画面（GPUI）。窓（exe）と撮影の道具（examples/shoot.rs）が同じ物を使う。中身（読み込み・集計・ボード）は gb_core
+[lib]
+name = "gb_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "GlanceBoard"
+path = "src/exe/main.rs"
+
+[build-dependencies]
+# アイコンを描いて PNG・ICO にする（src/icon.rs を build.rs が読む）・Windows の exe にアイコンと版の情報を埋め込む
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+embed-resource = "3.0"
+
+[dependencies]
+gb_core = { package = "glanceboard-core", path = "../core" }
+# GPUI（Zed の GPU 描画の画面の仕組み。crates.io の写し gpui-pre）と、その上の部品集（入力欄〈日本語の IME〉など）
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-component = "=0.13.0"
+gpui-kit-assets = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+[dev-dependencies]
+# 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# アイコンの絵の試験（src/icon.rs。作るときは build.rs が読む）
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

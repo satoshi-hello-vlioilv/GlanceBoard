@@ -1,0 +1,548 @@
+//! 絞る・数える・まとめる（表の行の番号の一覧〈選んだ行〉の上で）。
+//!
+//! 文字の列でまとめるときは辞書の番号で数える（字を比べない）ので、行が多くても速い。
+
+use crate::table::{Column, Data, Kind, Table, NULL};
+use crate::time::Bucket;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+/// 値が無い行を表す字（絞り込みの札・グラフの項目）。
+pub const BLANK: &str = "(空白)";
+
+/// 絞る条件。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Cond {
+    /// どれかと同じ（文字・整数・はい/いいえ。値なしは BLANK）
+    In { values: Vec<String> },
+    /// どれとも違う
+    NotIn { values: Vec<String> },
+    /// 数の範囲（両端を含む）
+    Between { min: Option<f64>, max: Option<f64> },
+    /// 日時の範囲（from を含み to を含まない ms）
+    TimeRange { from: Option<i64>, to: Option<i64> },
+}
+
+/// 列 1 つの絞り込み。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Filter {
+    pub column: String,
+    #[serde(flatten)]
+    pub cond: Cond,
+}
+
+impl Filter {
+    pub fn is_in(column: &str, values: Vec<String>) -> Self {
+        Filter { column: column.into(), cond: Cond::In { values } }
+    }
+
+    /// 札に書く字（「設備: CR1, SL2」「重量: 100〜」）。
+    pub fn label(&self) -> String {
+        let list = |v: &[String]| {
+            if v.len() <= 3 {
+                v.join(", ")
+            } else {
+                format!("{}, {} ほか {} 件", v[0], v[1], v.len() - 2)
+            }
+        };
+        let num = |x: &Option<f64>| x.map(crate::fmt::number).unwrap_or_default();
+        let tm = |x: &Option<i64>| x.map(crate::time::format).unwrap_or_default();
+        match &self.cond {
+            Cond::In { values } => format!("{}: {}", self.column, list(values)),
+            Cond::NotIn { values } => format!("{}: {} 以外", self.column, list(values)),
+            Cond::Between { min, max } => format!("{}: {}〜{}", self.column, num(min), num(max)),
+            Cond::TimeRange { from, to } => format!("{}: {}〜{}", self.column, tm(from), tm(to)),
+        }
+    }
+}
+
+/// 項目の字（グラフの項目・絞り込みの値。値なしは BLANK）。
+pub fn key_text(c: &Column, r: usize) -> String {
+    if c.is_null(r) {
+        return BLANK.into();
+    }
+    match &c.data {
+        Data::Text { .. } => c.text(r).map(|s| s.to_string()).unwrap_or_default(),
+        Data::Int(v) => v[r].map(|x| x.to_string()).unwrap_or_default(),
+        Data::Float(v) => v[r].map(crate::fmt::number).unwrap_or_default(),
+        Data::Time(v) => v[r].map(crate::time::format).unwrap_or_default(),
+        Data::Bool(v) => if v[r] == Some(true) { "はい" } else { "いいえ" }.into(),
+    }
+}
+
+/// 1 つの条件に合う行か、を答える物（列と条件から 1 度だけ作る）。
+fn matcher<'a>(c: &'a Column, cond: &'a Cond) -> Box<dyn Fn(usize) -> bool + 'a> {
+    match cond {
+        Cond::In { values } | Cond::NotIn { values } => {
+            let neg = matches!(cond, Cond::NotIn { .. });
+            if let Data::Text { dict, codes } = &c.data {
+                let want: HashSet<u32> = values
+                    .iter()
+                    .filter_map(|v| if v == BLANK { Some(NULL) } else { dict.iter().position(|d| **d == **v).map(|i| i as u32) })
+                    .collect();
+                Box::new(move |r| want.contains(&codes[r]) != neg)
+            } else {
+                let want: HashSet<&str> = values.iter().map(String::as_str).collect();
+                Box::new(move |r| want.contains(key_text(c, r).as_str()) != neg)
+            }
+        }
+        Cond::Between { min, max } => {
+            let (lo, hi) = (min.unwrap_or(f64::NEG_INFINITY), max.unwrap_or(f64::INFINITY));
+            Box::new(move |r| c.num(r).is_some_and(|x| x >= lo && x <= hi))
+        }
+        Cond::TimeRange { from, to } => {
+            let (lo, hi) = (from.unwrap_or(i64::MIN), to.unwrap_or(i64::MAX));
+            Box::new(move |r| c.time(r).is_some_and(|x| x >= lo && x < hi))
+        }
+    }
+}
+
+/// 条件にすべて合う行の番号。知らない列があれば Err（どの列かを字で）。
+pub fn select(t: &Table, filters: &[Filter]) -> Result<Vec<u32>, String> {
+    let ms: Vec<Box<dyn Fn(usize) -> bool + '_>> =
+        filters.iter().map(|f| t.need(&f.column).map(|c| matcher(c, &f.cond))).collect::<Result<_, _>>()?;
+    Ok((0..t.rows).filter(|&r| ms.iter().all(|m| m(r))).map(|r| r as u32).collect())
+}
+
+/// 選んだ行を、さらに絞る。
+pub fn narrow(t: &Table, rows: &[u32], filters: &[Filter]) -> Result<Vec<u32>, String> {
+    if filters.is_empty() {
+        return Ok(rows.to_vec());
+    }
+    let ms: Vec<Box<dyn Fn(usize) -> bool + '_>> =
+        filters.iter().map(|f| t.need(&f.column).map(|c| matcher(c, &f.cond))).collect::<Result<_, _>>()?;
+    Ok(rows.iter().copied().filter(|&r| ms.iter().all(|m| m(r as usize))).collect())
+}
+
+/// 数え方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Agg {
+    /// 件数（列を決めれば、その列に値がある行の数）
+    Count,
+    /// 種類の数
+    Distinct,
+    Sum,
+    Mean,
+    Min,
+    Max,
+}
+
+impl Agg {
+    pub const ALL: [Agg; 6] = [Agg::Count, Agg::Sum, Agg::Mean, Agg::Max, Agg::Min, Agg::Distinct];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Agg::Count => "件数",
+            Agg::Distinct => "種類の数",
+            Agg::Sum => "合計",
+            Agg::Mean => "平均",
+            Agg::Min => "最小",
+            Agg::Max => "最大",
+        }
+    }
+
+    /// 足し合わせられる数え方か（「その他」にまとめる・前の期間と比べる割合に意味がある）。
+    pub fn additive(self) -> bool {
+        matches!(self, Agg::Count | Agg::Sum)
+    }
+
+    /// 列が要るか。
+    pub fn needs_column(self) -> bool {
+        !matches!(self, Agg::Count)
+    }
+
+    /// 列の種類に使えるか。
+    pub fn fits(self, k: Kind) -> bool {
+        match self {
+            Agg::Count | Agg::Distinct => true,
+            Agg::Sum | Agg::Mean => k.is_numeric() || k == Kind::Bool,
+            Agg::Min | Agg::Max => k.is_numeric() || k == Kind::Time,
+        }
+    }
+}
+
+/// 何を数えるか（数え方と列）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measure {
+    pub agg: Agg,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+}
+
+impl Measure {
+    pub fn count() -> Self {
+        Measure { agg: Agg::Count, column: None }
+    }
+
+    pub fn of(agg: Agg, column: &str) -> Self {
+        Measure { agg, column: Some(column.into()) }
+    }
+
+    /// 人の言葉（「件数」「重量kg の合計」）。
+    pub fn label(&self) -> String {
+        match (&self.column, self.agg) {
+            (None, a) => a.label().into(),
+            (Some(c), Agg::Count) => format!("{c} の件数"),
+            (Some(c), a) => format!("{c} の{}", a.label()),
+        }
+    }
+}
+
+/// 数える途中の値。
+#[derive(Clone, Default)]
+struct Acc {
+    n: u64,
+    sum: f64,
+    min: f64,
+    max: f64,
+    seen: Option<HashSet<u64>>,
+}
+
+impl Acc {
+    fn new(distinct: bool) -> Self {
+        Acc { n: 0, sum: 0.0, min: f64::INFINITY, max: f64::NEG_INFINITY, seen: distinct.then(HashSet::new) }
+    }
+
+    fn add(&mut self, x: f64) {
+        self.n += 1;
+        self.sum += x;
+        self.min = self.min.min(x);
+        self.max = self.max.max(x);
+    }
+
+    fn value(&self, agg: Agg) -> Option<f64> {
+        match agg {
+            Agg::Count => Some(self.n as f64),
+            Agg::Distinct => Some(self.seen.as_ref().map_or(0, HashSet::len) as f64),
+            Agg::Sum => Some(self.sum),
+            Agg::Mean => (self.n > 0).then(|| self.sum / self.n as f64),
+            Agg::Min => (self.n > 0).then_some(self.min),
+            Agg::Max => (self.n > 0).then_some(self.max),
+        }
+    }
+}
+
+/// 1 行を数える物（数え方と列から 1 度だけ作る）。
+struct Feed<'a> {
+    agg: Agg,
+    col: Option<&'a Column>,
+}
+
+impl<'a> Feed<'a> {
+    fn new(t: &'a Table, m: &Measure) -> Result<Self, String> {
+        let col = match &m.column {
+            Some(c) => Some(t.need(c)?),
+            None if m.agg.needs_column() => return Err(format!("{}には列が要ります", m.agg.label())),
+            None => None,
+        };
+        if let Some(c) = col {
+            if !m.agg.fits(c.kind()) {
+                return Err(format!("列「{}」（{}）は{}で数えられません", c.name, c.kind().label(), m.agg.label()));
+            }
+        }
+        Ok(Feed { agg: m.agg, col })
+    }
+
+    fn feed(&self, acc: &mut Acc, r: usize) {
+        let Some(c) = self.col else {
+            acc.n += 1;
+            return;
+        };
+        if c.is_null(r) {
+            return;
+        }
+        if self.agg == Agg::Distinct {
+            let h = match &c.data {
+                Data::Text { codes, .. } => codes[r] as u64,
+                _ => c.num(r).map(f64::to_bits).unwrap_or(0),
+            };
+            if let Some(s) = acc.seen.as_mut() {
+                s.insert(h);
+            }
+            acc.n += 1;
+        } else if let Some(x) = c.num(r) {
+            acc.add(x);
+        } else {
+            acc.n += 1;
+        }
+    }
+
+    fn acc(&self) -> Acc {
+        Acc::new(self.agg == Agg::Distinct)
+    }
+}
+
+/// 選んだ行を 1 つの数にする。
+pub fn measure(t: &Table, rows: &[u32], m: &Measure) -> Result<Option<f64>, String> {
+    let f = Feed::new(t, m)?;
+    let mut a = f.acc();
+    rows.iter().for_each(|&r| f.feed(&mut a, r as usize));
+    Ok(a.value(m.agg))
+}
+
+/// 項目（グラフの 1 本）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    /// 文字などの項目（値なしは BLANK）
+    Text(Arc<str>),
+    /// 時の区切りの始まり（ms）
+    Time(i64),
+}
+
+impl Key {
+    pub fn text(&self, bucket: Option<Bucket>) -> String {
+        match self {
+            Key::Text(s) => s.to_string(),
+            Key::Time(t) => bucket.map(|b| b.label_of(*t)).unwrap_or_else(|| crate::time::format(*t)),
+        }
+    }
+}
+
+/// まとめた答え（項目と値。並びは項目の順〈時〉か値の大きい順〈項目〉）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Series {
+    pub keys: Vec<Key>,
+    pub values: Vec<Option<f64>>,
+    /// 上位に入らなかった項目の数と、足し合わせた値（足せる数え方のときだけ）
+    pub rest: Option<(usize, Option<f64>)>,
+    pub bucket: Option<Bucket>,
+}
+
+/// 項目でまとめる（値の大きい順に top 件。残りは rest）。
+pub fn by_category(t: &Table, rows: &[u32], column: &str, m: &Measure, top: usize) -> Result<Series, String> {
+    let c = t.need(column)?;
+    let f = Feed::new(t, m)?;
+    let mut groups: Vec<(Key, Acc)> = match &c.data {
+        Data::Text { dict, codes } => {
+            let mut accs: Vec<Option<Acc>> = vec![None; dict.len() + 1];
+            for &r in rows {
+                let code = codes[r as usize];
+                let i = if code == NULL { dict.len() } else { code as usize };
+                f.feed(accs[i].get_or_insert_with(|| f.acc()), r as usize);
+            }
+            accs.into_iter()
+                .enumerate()
+                .filter_map(|(i, a)| a.map(|a| (Key::Text(dict.get(i).cloned().unwrap_or_else(|| Arc::from(BLANK))), a)))
+                .collect()
+        }
+        _ => {
+            let mut map: HashMap<String, Acc> = HashMap::new();
+            for &r in rows {
+                f.feed(map.entry(key_text(c, r as usize)).or_insert_with(|| f.acc()), r as usize);
+            }
+            map.into_iter().map(|(k, a)| (Key::Text(Arc::from(k)), a)).collect()
+        }
+    };
+    // 値の大きい順（同じなら名前の順で、毎回同じ並び）
+    groups.sort_by(|(ka, a), (kb, b)| {
+        let (x, y) = (a.value(m.agg).unwrap_or(f64::NEG_INFINITY), b.value(m.agg).unwrap_or(f64::NEG_INFINITY));
+        y.total_cmp(&x).then_with(|| ka.text(None).cmp(&kb.text(None)))
+    });
+    let mut s = Series::default();
+    let top = top.max(1);
+    if groups.len() > top {
+        let rest: Vec<_> = groups.split_off(top);
+        let total = m.agg.additive().then(|| rest.iter().filter_map(|(_, a)| a.value(m.agg)).sum());
+        s.rest = Some((rest.len(), total));
+    }
+    for (k, a) in groups {
+        s.keys.push(k);
+        s.values.push(a.value(m.agg));
+    }
+    Ok(s)
+}
+
+/// 時の流れでまとめる（区切りの順。足せる数え方は、間の空いた区切りを 0 で埋める）。
+pub fn by_time(t: &Table, rows: &[u32], column: &str, m: &Measure, bucket: Option<Bucket>) -> Result<Series, String> {
+    let c = t.need(column)?;
+    if c.kind() != Kind::Time {
+        return Err(format!("列「{column}」は日時の列ではありません"));
+    }
+    let f = Feed::new(t, m)?;
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    for &r in rows {
+        if let Some(x) = c.time(r as usize) {
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+    }
+    let b = bucket.unwrap_or_else(|| Bucket::auto(if lo <= hi { hi - lo } else { 0 }));
+    let mut map: BTreeMap<i64, Acc> = BTreeMap::new();
+    for &r in rows {
+        if let Some(x) = c.time(r as usize) {
+            f.feed(map.entry(b.floor(x)).or_insert_with(|| f.acc()), r as usize);
+        }
+    }
+    let mut s = Series { bucket: Some(b), ..Default::default() };
+    if map.is_empty() {
+        return Ok(s);
+    }
+    let fill = m.agg.additive();
+    let (first, last) = (*map.keys().next().unwrap(), *map.keys().next_back().unwrap());
+    let mut k = first;
+    let mut guard = 0;
+    while k <= last && guard < 5000 {
+        match map.get(&k) {
+            Some(a) => {
+                s.keys.push(Key::Time(k));
+                s.values.push(a.value(m.agg));
+            }
+            None if fill => {
+                s.keys.push(Key::Time(k));
+                s.values.push(Some(0.0));
+            }
+            None => {}
+        }
+        k = b.next(k);
+        guard += 1;
+    }
+    Ok(s)
+}
+
+/// 選んだ行を並べ替えて、先頭の limit 行の番号を返す（列が無ければ元の順）。
+pub fn sorted_rows(t: &Table, rows: &[u32], sort: Option<(&str, bool)>, limit: usize) -> Vec<u32> {
+    let mut v = rows.to_vec();
+    if let Some((name, desc)) = sort {
+        if let Some(c) = t.col(name) {
+            let cmp = |a: &u32, b: &u32| {
+                let (a, b) = (*a as usize, *b as usize);
+                let o = match (&c.data, c.is_null(a), c.is_null(b)) {
+                    (_, true, true) => std::cmp::Ordering::Equal,
+                    (_, true, false) => std::cmp::Ordering::Greater,
+                    (_, false, true) => std::cmp::Ordering::Less,
+                    (Data::Text { .. }, _, _) => {
+                        let o = c.text(a).cmp(&c.text(b));
+                        if desc {
+                            o.reverse()
+                        } else {
+                            o
+                        }
+                    }
+                    _ => {
+                        let o = c.num(a).unwrap_or(0.0).total_cmp(&c.num(b).unwrap_or(0.0));
+                        if desc {
+                            o.reverse()
+                        } else {
+                            o
+                        }
+                    }
+                };
+                o
+            };
+            if v.len() > limit {
+                v.select_nth_unstable_by(limit, cmp);
+                v.truncate(limit);
+            }
+            v.sort_by(cmp);
+        }
+    }
+    v.truncate(limit);
+    v
+}
+
+/// 日時の列の、選んだ行の中の最も早い・遅い時刻。
+pub fn time_span(t: &Table, rows: Option<&[u32]>, column: &str) -> Option<(i64, i64)> {
+    let c = t.col(column)?;
+    let Data::Time(v) = &c.data else { return None };
+    let it: Box<dyn Iterator<Item = Option<i64>>> = match rows {
+        Some(rs) => Box::new(rs.iter().map(|&r| v[r as usize])),
+        None => Box::new(v.iter().copied()),
+    };
+    it.flatten().fold(None, |a, x| Some(a.map_or((x, x), |(lo, hi): (i64, i64)| (lo.min(x), hi.max(x)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table::TextBuilder;
+    use crate::time::parse;
+
+    fn table() -> Table {
+        let mut eq = TextBuilder::default();
+        for s in [Some("CR1"), Some("SL2"), Some("CR1"), None, Some("CR1"), Some("ANF")] {
+            eq.push(s);
+        }
+        let t = ["2026-10-01 08:00", "2026-10-01 20:00", "2026-10-02 09:00", "2026-10-04 10:00", "2026-10-04 11:00", "2026-10-04 23:00"];
+        Table::new(
+            "実績",
+            vec![
+                Column::new("設備", eq.finish()),
+                Column::new("重量", Data::Float(vec![Some(10.), Some(5.), Some(20.), Some(1.), None, Some(4.)])),
+                Column::new("開始", Data::Time(t.iter().map(|s| parse(s)).collect())),
+                Column::new("ロット", Data::Int(vec![Some(1), Some(2), Some(1), Some(3), Some(4), Some(4)])),
+            ],
+        )
+    }
+
+    #[test]
+    fn filters_combine_and_blank_is_a_value() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        assert_eq!(all.len(), 6);
+        assert_eq!(select(&t, &[Filter::is_in("設備", vec!["CR1".into()])]).unwrap(), vec![0, 2, 4]);
+        assert_eq!(select(&t, &[Filter::is_in("設備", vec![BLANK.into()])]).unwrap(), vec![3]);
+        let f = Filter { column: "設備".into(), cond: Cond::NotIn { values: vec!["CR1".into()] } };
+        assert_eq!(select(&t, &[f]).unwrap(), vec![1, 3, 5]);
+        let b = Filter { column: "重量".into(), cond: Cond::Between { min: Some(4.), max: Some(10.) } };
+        assert_eq!(select(&t, std::slice::from_ref(&b)).unwrap(), vec![0, 1, 5]);
+        let tr = Filter { column: "開始".into(), cond: Cond::TimeRange { from: parse("2026-10-02"), to: parse("2026-10-05") } };
+        assert_eq!(narrow(&t, &[0, 2, 4, 5], &[tr]).unwrap(), vec![2, 4, 5]);
+        assert_eq!(select(&t, &[Filter::is_in("ロット", vec!["4".into()])]).unwrap(), vec![4, 5], "整数の列も字で選ぶ");
+        assert!(select(&t, &[Filter::is_in("無い列", vec![])]).unwrap_err().contains("無い列"));
+        assert_eq!(b.label(), "重量: 4〜10");
+    }
+
+    #[test]
+    fn measures_each_way() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        let v = |m: Measure| measure(&t, &all, &m).unwrap();
+        assert_eq!(v(Measure::count()), Some(6.));
+        assert_eq!(v(Measure::of(Agg::Count, "重量")), Some(5.), "列を決めた件数は値のある行");
+        assert_eq!(v(Measure::of(Agg::Sum, "重量")), Some(40.));
+        assert_eq!(v(Measure::of(Agg::Mean, "重量")), Some(8.));
+        assert_eq!(v(Measure::of(Agg::Max, "重量")), Some(20.));
+        assert_eq!(v(Measure::of(Agg::Distinct, "設備")), Some(3.), "値なしは数えない");
+        assert_eq!(v(Measure::of(Agg::Distinct, "ロット")), Some(4.));
+        assert_eq!(measure(&t, &[], &Measure::of(Agg::Mean, "重量")).unwrap(), None, "行が無ければ平均は無い");
+        assert!(measure(&t, &all, &Measure::of(Agg::Sum, "設備")).is_err(), "文字の列は足せない");
+    }
+
+    #[test]
+    fn groups_by_category_with_the_rest() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        let s = by_category(&t, &all, "設備", &Measure::count(), 2).unwrap();
+        assert_eq!(s.keys, vec![Key::Text("CR1".into()), Key::Text(BLANK.into())]);
+        assert_eq!(s.values, vec![Some(3.), Some(1.)]);
+        assert_eq!(s.rest, Some((2, Some(2.))));
+        let s = by_category(&t, &all, "設備", &Measure::of(Agg::Mean, "重量"), 1).unwrap();
+        assert_eq!(s.keys, vec![Key::Text("CR1".into())]);
+        assert_eq!(s.values, vec![Some(15.)]);
+        assert_eq!(s.rest, Some((3, None)), "平均は足せないので、その他の値は出さない");
+    }
+
+    #[test]
+    fn groups_by_time_and_fills_gaps() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        let s = by_time(&t, &all, "開始", &Measure::count(), Some(Bucket::Day)).unwrap();
+        assert_eq!(s.keys.len(), 4, "10/1〜10/4 の 4 日（10/3 は 0）");
+        assert_eq!(s.values, vec![Some(2.), Some(1.), Some(0.), Some(3.)]);
+        let s = by_time(&t, &all, "開始", &Measure::of(Agg::Mean, "重量"), Some(Bucket::Day)).unwrap();
+        assert_eq!(s.keys.len(), 3, "平均は空いた日を埋めない");
+        assert!(by_time(&t, &all, "設備", &Measure::count(), None).is_err());
+    }
+
+    #[test]
+    fn sorts_rows_and_keeps_blanks_last() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        assert_eq!(sorted_rows(&t, &all, Some(("重量", true)), 3), vec![2, 0, 1]);
+        assert_eq!(sorted_rows(&t, &all, Some(("重量", false)), 6).last(), Some(&4), "値なしは最後");
+        assert_eq!(time_span(&t, None, "開始"), Some((parse("2026-10-01 08:00").unwrap(), parse("2026-10-04 23:00").unwrap())));
+    }
+}

@@ -1,0 +1,24 @@
+# GlanceBoard の作業区。中身（データの読み込み・集計・ボードの定義）と画面（GPUI の窓）を分ける。
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/app"]
+default-members = ["crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# 試験・開発でも読み込みと集計は速く。依存（GPUI・Arrow など）のデバッグ情報は持たない（持つと試しの exe が 1 GB を超える）
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

@@ -1,1 +1,48 @@
 # GlanceBoard
+
+**ひと目で分かるダッシュボード。** Parquet と SQLite3 のファイルを開くだけで、表の形からダッシュボードを自動で組み、期間と横棒で絞り込み、パネルを組み直せるデスクトップアプリです。Rust だけで書き、画面はすべて [GPUI](https://www.gpui.rs/) で描いています。
+
+![ボード](docs/images/board.png)
+
+## できること
+
+- `.parquet`・`.sqlite`・`.sqlite3`・`.db` を開く（窓へ落とす / ファイルを選ぶ / Ctrl+O）。表がいくつあっても切り替えられる。
+- 列の型と中身を調べ、数字の段・推移・項目の比べ・明細のボードを自動で組む。
+- 期間（最新の日〜全期間）と、横棒を押した値で、ボード全体を絞り込む。前の期間との差も出す。
+- パネルの見せ方・数え方・分け方・大きさを右の欄で組み直す。形は自動で覚え、次に開くと同じ形で出る。
+- ファイルが書き換わると自動で読み直す。
+- 「見本で試す」で、作り物のデータ（6,000 行）をすぐ見られる。
+
+設計の狙い（名前・アイコン・起動画面・画面の並び・色・字）は [docs/DESIGN.md](docs/DESIGN.md) にあります。
+
+## 使う
+
+Windows は、GitHub Actions の成果物 `GlanceBoard-windows` の `GlanceBoard.exe` をそのまま起こします（インストールは要りません）。
+
+自分で作るとき:
+
+```
+cargo build --release -p glanceboard
+```
+
+Linux では GPUI のために `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libvulkan-dev libfontconfig1-dev libfreetype-dev` などが要ります（`.github/workflows/ci.yml` を見てください）。
+
+## 確かめる
+
+```
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo run -p glanceboard --example shoot -- shots   # 画面を撮る（5 つの場面 × 3 つの大きさ）
+```
+
+## 中の作り
+
+| フォルダ | 中身 |
+|---|---|
+| `crates/core` | 読み込み・列の調べ・絞り込みと集計・ボードの形・自動の組み・覚え・見本データ |
+| `crates/app` | 画面（GPUI）・起動画面・アイコン（build.rs で描く）・撮影の道具 |
+
+## ライセンス
+
+MIT

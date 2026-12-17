@@ -1,0 +1,17 @@
+//! GlanceBoard の中身（窓に依らない）。
+//!
+//! 流れ: ファイル（Parquet・SQLite）→ `load`（列の型をそろえた表 `table::Table`）→ `profile`（列の性質）
+//! → `board`（ボードとパネルの定義）・`suggest`（表の形から最初のボードを組む）→ `eval`（パネルごとの答え）。
+//! 集計は `query`（絞る・数える・まとめる）、時刻は `time`、数の字は `fmt`、覚えは `store`、見本のデータは `sample`。
+
+pub mod board;
+pub mod eval;
+pub mod fmt;
+pub mod load;
+pub mod profile;
+pub mod query;
+pub mod sample;
+pub mod store;
+pub mod suggest;
+pub mod table;
+pub mod time;
