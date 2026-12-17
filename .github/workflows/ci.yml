@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Release を公開したら、そのタグの commit から Windows 版を作って Release に添える（下の release）
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -89,3 +92,28 @@ jobs:
           name: GlanceBoard-windows
           path: target/release/GlanceBoard.exe
           if-no-files-found: error
+
+  # Release を公開したときだけ: 上で作って確かめた exe を、版の名前を付けて Release に添える
+  release:
+    if: github.event_name == 'release'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: GlanceBoard-windows
+          path: dist
+      - name: Release に添える
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cd dist
+          exe="GlanceBoard-${TAG}-windows-x64.exe"
+          mv GlanceBoard.exe "$exe"
+          sha256sum "$exe" > "$exe.sha256"
+          cat "$exe.sha256"
+          gh release upload "$TAG" "$exe" "$exe.sha256" --clobber --repo "${{ github.repository }}"
