@@ -17,7 +17,7 @@
 
 ## 使う
 
-Windows は、GitHub Actions の成果物 `GlanceBoard-windows` の `GlanceBoard.exe` をそのまま起こします（インストールは要りません）。
+Windows は、[Releases](https://github.com/satoshi-hello-vlioilv/GlanceBoard/releases) の `GlanceBoard-v（版）-windows-x64.exe` を落としてそのまま起こします（インストールは要りません）。署名していないので、初めは「Windows によって PC が保護されました」と出ることがあります。そのときは「詳細情報」→「実行」。Release を公開すると、CI がそのタグの commit から exe を作り、起動を確かめてから添えます。
 
 自分で作るとき:
 
