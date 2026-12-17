@@ -14,7 +14,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      # このリポジトリは SHA-256 の git。actions/checkout は 64 字の commit を名前と取り違えるので、git で直に取り出す
+      - name: 取り出す（SHA-256 の git）
+        shell: bash
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "$SHA"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
       - name: "窓を作る部品（GPUI: X・キー配列・字・Vulkan の描き手 lavapipe）と日本語の字"
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
@@ -49,7 +59,17 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      # このリポジトリは SHA-256 の git。actions/checkout は 64 字の commit を名前と取り違えるので、git で直に取り出す
+      - name: 取り出す（SHA-256 の git）
+        shell: bash
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "$SHA"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
       - name: 試験（Windows）
