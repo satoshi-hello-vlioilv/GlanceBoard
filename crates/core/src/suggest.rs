@@ -75,10 +75,10 @@ pub fn auto_board(source: &SourceRef, t: &Table, stats: &[ColumnStat]) -> Board 
     if let Some(n) = nums.get(1) {
         add(&mut panels, View::Kpi, Measure::of(Agg::Mean, &n.name));
     }
-    if let Some(id) = stats.iter().find(|s| s.identifier && s.kind == Kind::Text) {
-        if panels.len() < 4 {
-            add(&mut panels, View::Kpi, Measure::of(Agg::Distinct, &id.name));
-        }
+    if let Some(id) = stats.iter().find(|s| s.identifier && s.kind == Kind::Text)
+        && panels.len() < 4
+    {
+        add(&mut panels, View::Kpi, Measure::of(Agg::Distinct, &id.name));
     }
     // 数字の段を 12 列にちょうど並べる
     let k = panels.len() as u8;

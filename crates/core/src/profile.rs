@@ -1,7 +1,7 @@
 //! 列の性質（左の「データ」の欄と、パネルの組み立て・最初のボードの組み方が使う）。
 
-use crate::query::{key_text, BLANK};
-use crate::table::{Data, Kind, Table, NULL};
+use crate::query::{BLANK, key_text};
+use crate::table::{Data, Kind, NULL, Table};
 use std::collections::HashMap;
 
 /// 列 1 つの性質。
@@ -50,7 +50,7 @@ pub fn profile(t: &Table) -> Vec<ColumnStat> {
                     codes.iter().filter(|&&k| k != NULL).for_each(|&k| n[k as usize] += 1);
                     let used = n.iter().filter(|&&x| x > 0).count();
                     let mut top: Vec<(String, usize)> =
-                        n.iter().enumerate().filter(|(_, &x)| x > 0).map(|(i, &x)| (dict[i].to_string(), x)).collect();
+                        n.iter().enumerate().filter(|&(_, &x)| x > 0).map(|(i, &x)| (dict[i].to_string(), x)).collect();
                     top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                     top.truncate(12);
                     (used, false, top)

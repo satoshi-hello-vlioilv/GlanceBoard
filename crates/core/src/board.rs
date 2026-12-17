@@ -21,11 +21,7 @@ impl SourceRef {
     /// 札に書く名前（「作業実績 · line.sqlite3」）。
     pub fn label(&self) -> String {
         let file = self.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        if crate::load::stem(&self.path) == self.table {
-            file
-        } else {
-            format!("{} · {file}", self.table)
-        }
+        if crate::load::stem(&self.path) == self.table { file } else { format!("{} · {file}", self.table) }
     }
 }
 

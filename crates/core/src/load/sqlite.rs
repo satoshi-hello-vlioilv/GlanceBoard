@@ -32,10 +32,10 @@ pub fn inspect(path: &Path) -> Result<Vec<TableInfo>, String> {
     let mut out = vec![];
     for (name, ty) in names {
         let mut cols = vec![];
-        if let Ok(mut p) = c.prepare(&format!("PRAGMA table_info({})", quote(&name))) {
-            if let Ok(rows) = p.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2).unwrap_or_default()))) {
-                cols = rows.filter_map(Result::ok).collect();
-            }
+        if let Ok(mut p) = c.prepare(&format!("PRAGMA table_info({})", quote(&name)))
+            && let Ok(rows) = p.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2).unwrap_or_default())))
+        {
+            cols = rows.filter_map(Result::ok).collect();
         }
         // ビューは数えると重いことがあるので数えない
         let rows = if ty == "table" {

@@ -8,7 +8,7 @@
 use crate::theme::{alpha, c, fs, mono_font, pal, u};
 use crate::widgets::tip;
 use gpui::prelude::*;
-use gpui::{canvas, div, point, px, relative, AnyElement, Bounds, PathBuilder, Pixels, SharedString, Window};
+use gpui::{AnyElement, Bounds, PathBuilder, Pixels, SharedString, Window, canvas, div, point, px, relative};
 
 /// 値の字（割合は %、ほかは短く）。
 pub fn value_text(v: Option<f64>, ratio: bool) -> String {
@@ -158,11 +158,7 @@ fn paint_line(b: Bounds<Pixels>, vals: &[f64], top: f64, window: &mut Window) {
         let mut s = PathBuilder::stroke(px(2.));
         for (i, &v) in vals.iter().enumerate() {
             let q = at(b, fx(i), fy(v));
-            if i == 0 {
-                s.move_to(q)
-            } else {
-                s.line_to(q)
-            }
+            if i == 0 { s.move_to(q) } else { s.line_to(q) }
         }
         if let Ok(p) = s.build() {
             window.paint_path(p, c(pal::DATA));
@@ -195,11 +191,7 @@ pub fn spark(values: Vec<f64>) -> impl IntoElement {
             let pt = |i: usize, v: f64| at(b, i as f32 / (n - 1) as f32, 0.1 + 0.8 * ((v - lo) / span) as f32);
             let mut s = PathBuilder::stroke(px(1.5));
             for (i, &v) in values.iter().enumerate() {
-                if i == 0 {
-                    s.move_to(pt(i, v))
-                } else {
-                    s.line_to(pt(i, v))
-                }
+                if i == 0 { s.move_to(pt(i, v)) } else { s.line_to(pt(i, v)) }
             }
             if let Ok(p) = s.build() {
                 window.paint_path(p, alpha(pal::DATA, 0.85));

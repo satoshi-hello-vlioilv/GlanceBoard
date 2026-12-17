@@ -7,7 +7,7 @@
 
 use gb_ui::state::{install, state};
 use gb_ui::views::splash::Splash;
-use gpui::{px, size, AppContext, HeadlessAppContext, Window};
+use gpui::{AppContext, HeadlessAppContext, Window, px, size};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

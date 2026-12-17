@@ -6,7 +6,7 @@
 use crate::state::AppState;
 use crate::theme::{alpha, c, fs, pal, u};
 use gpui::prelude::*;
-use gpui::{div, img, linear_color_stop, linear_gradient, relative, Context, Entity, FontWeight, Image, ImageFormat, Task, Window};
+use gpui::{Context, Entity, FontWeight, Image, ImageFormat, Task, Window, div, img, linear_color_stop, linear_gradient, relative};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -80,10 +80,12 @@ pub struct Splash {
 impl Splash {
     pub fn new(state: Entity<AppState>, icon_png: Vec<u8>, cx: &mut Context<Self>) -> Self {
         // 100ms ごとに描き直す（いまの段の印が息をする）
-        let tick = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-            if this.update(cx, |_, cx| cx.notify()).is_err() {
-                return;
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
             }
         });
         cx.observe(&state, |_, _, cx| cx.notify()).detach();

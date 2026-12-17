@@ -68,7 +68,8 @@ pub struct AppState {
     pub note: Option<Note>,
     /// 外したパネル（元に戻す）
     removed: Option<(usize, Panel)>,
-    gen: u64,
+    /// 数え直しの番号（古い答えを捨てる）
+    eval_gen: u64,
     load_gen: u64,
     _watch: Task<()>,
 }
@@ -112,9 +113,11 @@ fn read(path: &Path, table: Option<String>, saved_tables: Vec<String>) -> Loaded
 impl AppState {
     fn new(home: PathBuf, cx: &mut Context<Self>) -> Self {
         let saved = store::load(&home);
-        let watch = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(WATCH).await;
-            let Ok(()) = this.update(cx, |s, cx| s.check_changed(cx)) else { return };
+        let watch = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(WATCH).await;
+                let Ok(()) = this.update(cx, |s, cx| s.check_changed(cx)) else { return };
+            }
         });
         AppState {
             home,
@@ -128,7 +131,7 @@ impl AppState {
             editing: None,
             note: None,
             removed: None,
-            gen: 0,
+            eval_gen: 0,
             load_gen: 0,
             _watch: watch,
         }
@@ -155,7 +158,7 @@ impl AppState {
     /// ファイルの表を開く。
     pub fn open_table(&mut self, path: PathBuf, table: Option<String>, cx: &mut Context<Self>) {
         self.load_gen += 1;
-        let gen = self.load_gen;
+        let token = self.load_gen;
         let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         self.busy = Some(format!("{name} を読み込んでいます"));
         self.error = None;
@@ -167,7 +170,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |s, cx| {
-                if s.load_gen == gen {
+                if s.load_gen == token {
                     s.loaded(path, r, false, cx)
                 }
             });
@@ -180,7 +183,7 @@ impl AppState {
         let Some(d) = &self.data else { return };
         let (path, table) = (d.source.path.clone(), d.source.table.clone());
         self.load_gen += 1;
-        let gen = self.load_gen;
+        let token = self.load_gen;
         self.busy = Some("読み直しています".into());
         cx.notify();
         let p = path.clone();
@@ -188,7 +191,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |s, cx| {
-                if s.load_gen == gen {
+                if s.load_gen == token {
                     s.loaded(path, r, true, cx)
                 }
             });
@@ -458,15 +461,15 @@ impl AppState {
     /// 数え直す（裏の糸。古い答えは捨てる）。
     fn recompute(&mut self, cx: &mut Context<Self>) {
         let (Some(d), Some(b)) = (&self.data, &self.board) else { return };
-        self.gen += 1;
-        let gen = self.gen;
+        self.eval_gen += 1;
+        let token = self.eval_gen;
         self.computing = true;
         let (t, b) = (d.table.clone(), b.clone());
         let task = cx.background_spawn(async move { eval::eval(&t, &b) });
         cx.spawn(async move |this, cx| {
             let out = task.await;
             let _ = this.update(cx, |s, cx| {
-                if s.gen == gen {
+                if s.eval_gen == token {
                     s.out = Some(Arc::new(out));
                     s.computing = false;
                     cx.notify();
