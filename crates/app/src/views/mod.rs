@@ -9,17 +9,17 @@ pub mod panel;
 pub mod splash;
 pub mod welcome;
 
-use crate::state::{state, Data, Note};
+use crate::state::{Data, Note, state};
 use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::{btn, btn_primary, btn_quiet, chip, heading, kind_mark, seg, seg_btn, tip, Tone};
-use gb_core::board::{flow, Board, Period, Size};
+use crate::widgets::{Tone, btn, btn_primary, btn_quiet, chip, heading, kind_mark, seg, seg_btn, tip};
+use gb_core::board::{Board, Period, Size, flow};
 use gb_core::eval::BoardOut;
 use gb_core::profile::ColumnStat;
 use gb_core::table::Kind;
 use gpui::prelude::*;
 use gpui::{
-    actions, div, img, px, relative, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions,
-    Window,
+    App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions, Window, actions, div, img, px,
+    relative,
 };
 use gpui_component::input::{InputEvent, InputState};
 use std::sync::Arc;
@@ -42,10 +42,10 @@ pub fn bind_keys(cx: &mut App) {
 pub fn pick_file(cx: &mut App) {
     let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("開く".into()) });
     cx.spawn(async move |cx| {
-        if let Ok(Ok(Some(paths))) = rx.await {
-            if let Some(p) = paths.into_iter().next() {
-                cx.update(|cx| state(cx).update(cx, |s, cx| s.open(p, cx)));
-            }
+        if let Ok(Ok(Some(paths))) = rx.await
+            && let Some(p) = paths.into_iter().next()
+        {
+            cx.update(|cx| state(cx).update(cx, |s, cx| s.open(p, cx)));
         }
     })
     .detach();
@@ -116,15 +116,15 @@ impl MainView {
     pub fn new(icon: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("例: 今月の出来高"));
         cx.subscribe(&title, |me: &mut MainView, input, e: &InputEvent, cx| {
-            if matches!(e, InputEvent::Change) {
-                if let Some(id) = me.title_for {
-                    let v = input.read(cx).value().to_string();
-                    state(cx).update(cx, |s, cx| {
-                        if s.board.as_ref().and_then(|b| b.panel(id)).is_some_and(|p| p.title != v) {
-                            s.update_panel(id, cx, |p| p.title = v)
-                        }
-                    });
-                }
+            if matches!(e, InputEvent::Change)
+                && let Some(id) = me.title_for
+            {
+                let v = input.read(cx).value().to_string();
+                state(cx).update(cx, |s, cx| {
+                    if s.board.as_ref().and_then(|b| b.panel(id)).is_some_and(|p| p.title != v) {
+                        s.update_panel(id, cx, |p| p.title = v)
+                    }
+                });
             }
         })
         .detach();
@@ -134,7 +134,7 @@ impl MainView {
         MainView { icon, title, title_for: None, tables_open: false, focus }
     }
 
-    fn topbar(&self, busy: Option<&str>, computing: bool, d: &Data, cx: &mut Context<Self>) -> impl IntoElement {
+    fn topbar(&self, busy: Option<&str>, computing: bool, d: &Data, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let multi = d.info.tables.len() > 1;
         let source = div()
             .id("source")
@@ -210,7 +210,7 @@ impl MainView {
             )
     }
 
-    fn tables_menu(&self, d: &Data, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tables_menu(&self, d: &Data, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let path = d.source.path.clone();
         div()
             .absolute()
@@ -253,7 +253,7 @@ impl MainView {
             }))
     }
 
-    fn filterbar(&self, b: &Board, out: Option<&BoardOut>) -> impl IntoElement {
+    fn filterbar(&self, b: &Board, out: Option<&BoardOut>) -> impl IntoElement + use<> {
         let periods = seg().children(Period::PRESETS.iter().enumerate().map(|(i, p)| {
             let p2 = p.clone();
             seg_btn(("period", i), p.label(), &b.period == p).on_click(move |_, _, cx| {
@@ -321,7 +321,7 @@ impl MainView {
             .children(problems.into_iter().enumerate().map(|(i, p)| chip(("problem", i), p, Tone::Bad)))
     }
 
-    fn sidebar(&self, d: &Data, b: &Board) -> impl IntoElement {
+    fn sidebar(&self, d: &Data, b: &Board) -> impl IntoElement + use<> {
         let rows = d.stats.iter().enumerate().map(|(i, s)| {
             let name = s.name.clone();
             let is_axis = b.time_column.as_deref() == Some(s.name.as_str());
@@ -409,7 +409,7 @@ impl MainView {
             )
     }
 
-    fn grid(&self, b: &Board, out: Option<&Arc<BoardOut>>, editing: Option<u64>, stale: bool, cols: u8) -> impl IntoElement {
+    fn grid(&self, b: &Board, out: Option<&Arc<BoardOut>>, editing: Option<u64>, stale: bool, cols: u8) -> impl IntoElement + use<> {
         let scale = |s: Size| if cols >= 12 { s } else { Size { w: ((s.w as u32 * cols as u32).div_ceil(12) as u8).max(1), h: s.h } };
         let cells = flow(&b.panels.iter().map(|p| scale(p.size)).collect::<Vec<_>>(), cols);
         let rows = cells.iter().map(|c| c.y as f32 + c.h as f32).fold(0.0, f32::max);
@@ -436,7 +436,7 @@ impl MainView {
         )
     }
 
-    fn note(&self, n: Option<Note>) -> Option<impl IntoElement> {
+    fn note(&self, n: Option<Note>) -> Option<impl IntoElement + use<>> {
         let n = n?;
         Some(
             div().absolute().bottom(u(24.)).left_0().right_0().flex().justify_center().child(

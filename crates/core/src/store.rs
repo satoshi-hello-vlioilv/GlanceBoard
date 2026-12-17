@@ -52,10 +52,10 @@ pub fn home() -> PathBuf {
     if let Some(p) = std::env::var_os("GB_HOME").filter(|p| !p.is_empty()) {
         return PathBuf::from(p);
     }
-    if cfg!(windows) {
-        if let Some(p) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(p).join("GlanceBoard");
-        }
+    if cfg!(windows)
+        && let Some(p) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(p).join("GlanceBoard");
     }
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)

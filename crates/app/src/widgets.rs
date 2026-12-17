@@ -4,7 +4,7 @@
 
 use crate::theme::{c, fs, pal, u};
 use gpui::prelude::*;
-use gpui::{div, App, Div, ElementId, FontWeight, SharedString, Stateful, Window};
+use gpui::{App, Div, ElementId, FontWeight, SharedString, Stateful, Window, div};
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {

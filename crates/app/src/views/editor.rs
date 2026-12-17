@@ -3,15 +3,15 @@
 //! 上から「何で見せるか → 何を数えるか → 何で分けるか → 大きさ」の順（決める順に並べ、前の答えで後ろの選べる物が絞られる）。
 //! 選べない物は消さずに灰にして、訳を指を乗せたときに言う（なぜ無いのかを推測させない）。
 
-use crate::state::{state, Data};
+use crate::state::{Data, state};
 use crate::theme::{c, fs, pal, u};
-use crate::widgets::{btn, chip, heading, kind_mark, seg, seg_btn, tip, Tone};
+use crate::widgets::{Tone, btn, chip, heading, kind_mark, seg, seg_btn, tip};
 use gb_core::board::{Board, Panel, Size, View};
 use gb_core::query::{Agg, Measure};
 use gb_core::table::Kind;
 use gb_core::time::Bucket;
 use gpui::prelude::*;
-use gpui::{div, AnyElement, Div, Entity, FontWeight};
+use gpui::{AnyElement, Div, Entity, FontWeight, div};
 use gpui_component::input::{Input, InputState};
 
 /// 欄の幅。

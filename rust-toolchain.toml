@@ -1,4 +1,4 @@
-# 手元と CI の Rust の版（GPUI〈gpui-pre 0.3 系〉は 1.97 では組めない。CI の dtolnay/rust-toolchain も同じ版にそろえる）
+# Rust は最新の安定版を使う（今は 1.100.1、edition 2024）。新しい安定版が出たら、ここと CI の dtolnay/rust-toolchain と Cargo.toml の rust-version をそろえて上げる。
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]

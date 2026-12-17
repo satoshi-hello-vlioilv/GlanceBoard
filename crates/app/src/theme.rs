@@ -6,7 +6,7 @@
 //! - 増減は色で良い悪いを言わない（不良が増えたのか出来高が増えたのかで、良し悪しが逆になる）。矢印と符号で言う。
 //! - 字は地との明るさの比 4.5 以上（控えの字も）。色だけに頼らず、形（✓・▲・札）でも分かるようにする。
 
-use gpui::{px, App, Hsla, Pixels, SharedString};
+use gpui::{App, Hsla, Pixels, SharedString, px};
 
 /// 色（0xRRGGBB）。
 pub mod pal {
@@ -66,20 +66,12 @@ pub const RADIUS_LG: f32 = 10.0;
 
 /// 画面の字体（Windows は Yu Gothic UI。ほかの OS は `GB_UI_FONT` か Noto Sans CJK JP）。
 pub fn ui_font() -> SharedString {
-    if cfg!(windows) {
-        "Yu Gothic UI".into()
-    } else {
-        std::env::var("GB_UI_FONT").unwrap_or_else(|_| "Noto Sans CJK JP".into()).into()
-    }
+    if cfg!(windows) { "Yu Gothic UI".into() } else { std::env::var("GB_UI_FONT").unwrap_or_else(|_| "Noto Sans CJK JP".into()).into() }
 }
 
 /// 数の字体（等幅。表の数の桁がそろう）。
 pub fn mono_font() -> SharedString {
-    if cfg!(windows) {
-        "Consolas".into()
-    } else {
-        "DejaVu Sans Mono".into()
-    }
+    if cfg!(windows) { "Consolas".into() } else { "DejaVu Sans Mono".into() }
 }
 
 pub fn c(v: u32) -> Hsla {
@@ -138,11 +130,7 @@ mod tests {
         let lum = |v: u32| {
             let ch = |s: u32| {
                 let c = s as f32 / 255.0;
-                if c <= 0.03928 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
+                if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
             };
             0.2126 * ch((v >> 16) & 0xff) + 0.7152 * ch((v >> 8) & 0xff) + 0.0722 * ch(v & 0xff)
         };

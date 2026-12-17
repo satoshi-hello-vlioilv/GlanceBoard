@@ -2,8 +2,8 @@
 //! GlanceBoard を起こす。起動画面を出し、覚えを読み・前のファイルを開き・数え終えたら本体の画面へ替える。
 
 use gb_ui::views::splash::Splash;
-use gb_ui::{state, Assets, APP_ID, ICON_PNG, NAME, SUBTITLE};
-use gpui::{px, size, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions};
+use gb_ui::{APP_ID, Assets, ICON_PNG, NAME, SUBTITLE, state};
+use gpui::{AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px, size};
 use std::time::Duration;
 
 /// 起動画面が済むのを待ち、本体の画面へ替える。

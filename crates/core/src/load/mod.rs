@@ -56,14 +56,14 @@ pub const EXTENSIONS: [&str; 8] = ["parquet", "pq", "parq", "sqlite", "sqlite3",
 pub fn kind_of(path: &Path) -> Option<SourceKind> {
     use std::io::Read;
     let mut head = [0u8; 16];
-    if let Ok(mut f) = std::fs::File::open(path) {
-        if f.read_exact(&mut head).is_ok() {
-            if &head[..4] == b"PAR1" {
-                return Some(SourceKind::Parquet);
-            }
-            if &head[..15] == b"SQLite format 3" {
-                return Some(SourceKind::Sqlite);
-            }
+    if let Ok(mut f) = std::fs::File::open(path)
+        && f.read_exact(&mut head).is_ok()
+    {
+        if &head[..4] == b"PAR1" {
+            return Some(SourceKind::Parquet);
+        }
+        if &head[..15] == b"SQLite format 3" {
+            return Some(SourceKind::Sqlite);
         }
     }
     let ext = path.extension()?.to_string_lossy().to_lowercase();

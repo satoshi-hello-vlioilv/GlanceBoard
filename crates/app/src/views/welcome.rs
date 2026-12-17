@@ -7,7 +7,7 @@ use crate::state::state;
 use crate::theme::{alpha, c, fs, pal, u};
 use crate::widgets::{btn, btn_primary, card, heading, tip};
 use gpui::prelude::*;
-use gpui::{div, img, App, FontWeight, Image};
+use gpui::{App, FontWeight, Image, div, img};
 use std::sync::Arc;
 
 fn how(n: &str, title: &str, text: &str) -> gpui::Div {
@@ -42,7 +42,7 @@ fn how(n: &str, title: &str, text: &str) -> gpui::Div {
         )
 }
 
-pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement {
+pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement + use<> {
     let s = state(cx).read(cx);
     let busy = s.busy.clone();
     let error = s.error.clone();

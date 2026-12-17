@@ -32,11 +32,7 @@ pub fn grouped(v: f64, digits: usize) -> String {
     }
     let frac = frac.trim_end_matches('0');
     let body = if frac.is_empty() { out } else { format!("{out}.{frac}") };
-    if body == "0" {
-        body
-    } else {
-        format!("{sign}{body}")
-    }
+    if body == "0" { body } else { format!("{sign}{body}") }
 }
 
 /// 大きな数を短く（「1.2万」「3.4億」。KPI の大きな数字・軸の目盛り）。1 万未満はそのまま。

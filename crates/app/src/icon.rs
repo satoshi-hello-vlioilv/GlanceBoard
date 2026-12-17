@@ -6,7 +6,7 @@
 //! 形は「中心からの距離」（SDF）で書き、縁は 1px の幅でぼかす（どの大きさでも同じ式で描け、縮めて潰れない）。
 //! 描いた物は .ico・.png にして書き出す（リポジトリには置かない。同じ絵を 2 か所に持たない）。
 
-use flate2::{write::ZlibEncoder, Compression, Crc};
+use flate2::{Compression, Crc, write::ZlibEncoder};
 use std::io::Write;
 
 /// .ico に入れる大きさ（Windows が表示の倍率で選ぶ）

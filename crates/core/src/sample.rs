@@ -3,7 +3,7 @@
 //! 乱数は決まった種から作るので、毎回同じ表になる。
 
 use crate::table::{Column, Data, Table, TextBuilder};
-use crate::time::{format, HOUR, MIN};
+use crate::time::{HOUR, MIN, format};
 use std::path::Path;
 use std::sync::Arc;
 

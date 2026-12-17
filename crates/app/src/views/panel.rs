@@ -5,7 +5,7 @@
 //! - 押せる物（横棒の行）は指を乗せると地が変わる（押せると分かる）。押すとボード全体がその値で絞られる。
 //! - 組む・外すの操作は、指を乗せたときだけ出す（見る人の目を数から逸らさない）。
 
-use super::charts::{self, value_text, Points};
+use super::charts::{self, Points, value_text};
 use crate::state::state;
 use crate::theme::{alpha, c, fs, mono_font, pal, u};
 use crate::widgets::{btn_quiet, tip};
@@ -14,7 +14,7 @@ use gb_core::eval::{Kpi, Out, Rows};
 use gb_core::query::Series;
 use gb_core::table::Kind;
 use gpui::prelude::*;
-use gpui::{div, relative, AnyElement, FontWeight, SharedString};
+use gpui::{AnyElement, FontWeight, SharedString, div, relative};
 
 /// 「前の 30 日より」など（前の期間と比べた言葉）。
 fn compare_words(p: &Period) -> Option<String> {
@@ -27,11 +27,7 @@ fn compare_words(p: &Period) -> Option<String> {
 }
 
 fn unit(p: &Panel) -> &'static str {
-    if p.measure.agg == gb_core::query::Agg::Count {
-        " 件"
-    } else {
-        ""
-    }
+    if p.measure.agg == gb_core::query::Agg::Count { " 件" } else { "" }
 }
 
 /// パネルの控えの言葉（何で数えたか）。
@@ -139,7 +135,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
         .into_any_element()
 }
 
-fn problem(id: u64, why: &str) -> impl IntoElement {
+fn problem(id: u64, why: &str) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_col()
@@ -156,7 +152,7 @@ fn problem(id: u64, why: &str) -> impl IntoElement {
         )
 }
 
-fn kpi(p: &Panel, k: &Kpi, b: &Board) -> impl IntoElement {
+fn kpi(p: &Panel, k: &Kpi, b: &Board) -> impl IntoElement + use<> {
     let delta = match (k.value, k.prev, compare_words(&b.period)) {
         (Some(now), Some(prev), Some(words)) => {
             let arrow = if now > prev {
@@ -295,7 +291,7 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board) -> AnyElement {
 }
 
 /// 明細（新しい順。数は右寄せの等幅）。
-fn table(id: u64, r: &Rows) -> impl IntoElement {
+fn table(id: u64, r: &Rows) -> impl IntoElement + use<> {
     let numeric: Vec<bool> = r.columns.iter().map(|(_, k)| k.is_numeric()).collect();
     let cell = |text: String, num: bool, head: bool| {
         div()

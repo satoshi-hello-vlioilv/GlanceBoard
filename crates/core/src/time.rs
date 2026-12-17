@@ -154,11 +154,7 @@ pub fn weekday(d: NaiveDate) -> &'static str {
 pub fn format(ms: i64) -> String {
     let n = to_naive(ms);
     if n.second() == 0 && n.nanosecond() == 0 {
-        if n.hour() == 0 && n.minute() == 0 {
-            n.format("%Y/%m/%d").to_string()
-        } else {
-            n.format("%Y/%m/%d %H:%M").to_string()
-        }
+        if n.hour() == 0 && n.minute() == 0 { n.format("%Y/%m/%d").to_string() } else { n.format("%Y/%m/%d %H:%M").to_string() }
     } else {
         n.format("%Y/%m/%d %H:%M:%S").to_string()
     }

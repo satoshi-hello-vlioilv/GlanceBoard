@@ -2,7 +2,7 @@
 //!
 //! 文字の列でまとめるときは辞書の番号で数える（字を比べない）ので、行が多くても速い。
 
-use crate::table::{Column, Data, Kind, Table, NULL};
+use crate::table::{Column, Data, Kind, NULL, Table};
 use crate::time::Bucket;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -41,11 +41,7 @@ impl Filter {
     /// 札に書く字（「設備: CR1, SL2」「重量: 100〜」）。
     pub fn label(&self) -> String {
         let list = |v: &[String]| {
-            if v.len() <= 3 {
-                v.join(", ")
-            } else {
-                format!("{}, {} ほか {} 件", v[0], v[1], v.len() - 2)
-            }
+            if v.len() <= 3 { v.join(", ") } else { format!("{}, {} ほか {} 件", v[0], v[1], v.len() - 2) }
         };
         let num = |x: &Option<f64>| x.map(crate::fmt::number).unwrap_or_default();
         let tm = |x: &Option<i64>| x.map(crate::time::format).unwrap_or_default();
@@ -238,10 +234,10 @@ impl<'a> Feed<'a> {
             None if m.agg.needs_column() => return Err(format!("{}には列が要ります", m.agg.label())),
             None => None,
         };
-        if let Some(c) = col {
-            if !m.agg.fits(c.kind()) {
-                return Err(format!("列「{}」（{}）は{}で数えられません", c.name, c.kind().label(), m.agg.label()));
-            }
+        if let Some(c) = col
+            && !m.agg.fits(c.kind())
+        {
+            return Err(format!("列「{}」（{}）は{}で数えられません", c.name, c.kind().label(), m.agg.label()));
         }
         Ok(Feed { agg: m.agg, col })
     }
@@ -405,39 +401,31 @@ pub fn by_time(t: &Table, rows: &[u32], column: &str, m: &Measure, bucket: Optio
 /// 選んだ行を並べ替えて、先頭の limit 行の番号を返す（列が無ければ元の順）。
 pub fn sorted_rows(t: &Table, rows: &[u32], sort: Option<(&str, bool)>, limit: usize) -> Vec<u32> {
     let mut v = rows.to_vec();
-    if let Some((name, desc)) = sort {
-        if let Some(c) = t.col(name) {
-            let cmp = |a: &u32, b: &u32| {
-                let (a, b) = (*a as usize, *b as usize);
-                let o = match (&c.data, c.is_null(a), c.is_null(b)) {
-                    (_, true, true) => std::cmp::Ordering::Equal,
-                    (_, true, false) => std::cmp::Ordering::Greater,
-                    (_, false, true) => std::cmp::Ordering::Less,
-                    (Data::Text { .. }, _, _) => {
-                        let o = c.text(a).cmp(&c.text(b));
-                        if desc {
-                            o.reverse()
-                        } else {
-                            o
-                        }
-                    }
-                    _ => {
-                        let o = c.num(a).unwrap_or(0.0).total_cmp(&c.num(b).unwrap_or(0.0));
-                        if desc {
-                            o.reverse()
-                        } else {
-                            o
-                        }
-                    }
-                };
-                o
-            };
-            if v.len() > limit {
-                v.select_nth_unstable_by(limit, cmp);
-                v.truncate(limit);
+    if let Some((name, desc)) = sort
+        && let Some(c) = t.col(name)
+    {
+        let cmp = |a: &u32, b: &u32| {
+            let (a, b) = (*a as usize, *b as usize);
+
+            match (&c.data, c.is_null(a), c.is_null(b)) {
+                (_, true, true) => std::cmp::Ordering::Equal,
+                (_, true, false) => std::cmp::Ordering::Greater,
+                (_, false, true) => std::cmp::Ordering::Less,
+                (Data::Text { .. }, _, _) => {
+                    let o = c.text(a).cmp(&c.text(b));
+                    if desc { o.reverse() } else { o }
+                }
+                _ => {
+                    let o = c.num(a).unwrap_or(0.0).total_cmp(&c.num(b).unwrap_or(0.0));
+                    if desc { o.reverse() } else { o }
+                }
             }
-            v.sort_by(cmp);
+        };
+        if v.len() > limit {
+            v.select_nth_unstable_by(limit, cmp);
+            v.truncate(limit);
         }
+        v.sort_by(cmp);
     }
     v.truncate(limit);
     v
