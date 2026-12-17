@@ -1,1 +1,1 @@
-# GlacnceBoard
+# GlanceBoard
