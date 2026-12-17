@@ -1,0 +1,542 @@
+//! 画面の枠組み（上の帯・絞り込みの帯・左のデータの欄・パネルの升・右の組む欄・下の知らせ）。
+//!
+//! 目の流れ（docs/DESIGN.md「並び」）: 左上の「何を見ているか」→ 絞り込みの帯「いつの・どれを」→ 数字の段 → グラフ → 明細。
+//! よく使う操作は見える所に置き、キーでも同じ事ができる（Ctrl+O 開く・F5 読み直す・Ctrl+N パネルを足す・Esc 閉じる）。
+
+pub mod charts;
+pub mod editor;
+pub mod panel;
+pub mod splash;
+pub mod welcome;
+
+use crate::state::{state, Data, Note};
+use crate::theme::{alpha, c, fs, pal, u};
+use crate::widgets::{btn, btn_primary, btn_quiet, chip, heading, kind_mark, seg, seg_btn, tip, Tone};
+use gb_core::board::{flow, Board, Period, Size};
+use gb_core::eval::BoardOut;
+use gb_core::profile::ColumnStat;
+use gb_core::table::Kind;
+use gpui::prelude::*;
+use gpui::{
+    actions, div, img, px, relative, App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions,
+    Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use std::sync::Arc;
+
+actions!(gb, [OpenFile, Reload, AddPanel, CloseTop]);
+
+const CONTEXT: &str = "GbMain";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-o", OpenFile, Some(CONTEXT)),
+        KeyBinding::new("f5", Reload, Some(CONTEXT)),
+        KeyBinding::new("ctrl-r", Reload, Some(CONTEXT)),
+        KeyBinding::new("ctrl-n", AddPanel, Some(CONTEXT)),
+        KeyBinding::new("escape", CloseTop, Some(CONTEXT)),
+    ]);
+}
+
+/// ファイルを選ぶ窓を出して、選んだ物を開く。
+pub fn pick_file(cx: &mut App) {
+    let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("開く".into()) });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = rx.await {
+            if let Some(p) = paths.into_iter().next() {
+                cx.update(|cx| state(cx).update(cx, |s, cx| s.open(p, cx)));
+            }
+        }
+    })
+    .detach();
+}
+
+/// 落とされたファイル（読める物の最初の 1 つ）を開く。
+fn open_dropped(paths: &ExternalPaths, cx: &mut App) {
+    let pick = paths.paths().iter().find(|p| gb_core::load::kind_of(p).is_some()).or(paths.paths().first()).cloned();
+    if let Some(p) = pick {
+        state(cx).update(cx, |s, cx| s.open(p, cx));
+    }
+}
+
+/// 左の欄の幅・升の外の余白。
+const SIDE_W: f32 = 252.0;
+const PAD: f32 = 20.0;
+
+/// 列の控えの言葉（データの欄）。
+fn column_note(s: &ColumnStat) -> String {
+    let mut t = match s.kind {
+        Kind::Time => match (s.min, s.max) {
+            (Some(a), Some(z)) => format!(
+                "{}〜{}",
+                gb_core::time::format(a as i64).split(' ').next().unwrap_or(""),
+                gb_core::time::format(z as i64).split(' ').next().unwrap_or("")
+            ),
+            _ => "日時".into(),
+        },
+        Kind::Bool => "はい/いいえ".into(),
+        _ if s.identifier => format!("番号らしい · {} 種類", grouped(s.distinct)),
+        _ if s.categorical => format!("{} 種類", s.distinct),
+        Kind::Int | Kind::Float => match (s.min, s.max) {
+            (Some(a), Some(z)) => format!("{}〜{}", gb_core::fmt::compact(a), gb_core::fmt::compact(z)),
+            _ => "数".into(),
+        },
+        Kind::Text => format!("{}{} 種類", grouped(s.distinct), if s.distinct_capped { "+" } else { "" }),
+    };
+    if s.nulls > 0 {
+        t.push_str(&format!(" · 空 {}", grouped(s.nulls)));
+    }
+    t
+}
+
+fn grouped(n: usize) -> String {
+    gb_core::fmt::grouped(n as f64, 0)
+}
+
+/// 「＋」で足すパネルの言葉（データの欄の列）。
+fn add_words(s: &ColumnStat) -> &'static str {
+    match s.kind {
+        Kind::Time => "この列で件数の推移を足す",
+        Kind::Bool => "「はい」の割合の数字を足す",
+        _ if s.identifier => "種類の数の数字を足す",
+        Kind::Int | Kind::Float if !s.categorical => "合計の数字を足す",
+        _ => "この列ごとの横棒を足す",
+    }
+}
+
+pub struct MainView {
+    icon: Arc<Image>,
+    title: Entity<InputState>,
+    title_for: Option<u64>,
+    tables_open: bool,
+    focus: FocusHandle,
+}
+
+impl MainView {
+    pub fn new(icon: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("例: 今月の出来高"));
+        cx.subscribe(&title, |me: &mut MainView, input, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                if let Some(id) = me.title_for {
+                    let v = input.read(cx).value().to_string();
+                    state(cx).update(cx, |s, cx| {
+                        if s.board.as_ref().and_then(|b| b.panel(id)).is_some_and(|p| p.title != v) {
+                            s.update_panel(id, cx, |p| p.title = v)
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+        cx.observe(&state(cx), |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        MainView { icon, title, title_for: None, tables_open: false, focus }
+    }
+
+    fn topbar(&self, busy: Option<&str>, computing: bool, d: &Data, cx: &mut Context<Self>) -> impl IntoElement {
+        let multi = d.info.tables.len() > 1;
+        let source = div()
+            .id("source")
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .h(u(34.))
+            .px(u(10.))
+            .rounded(u(8.))
+            .hover(|s| s.bg(c(pal::LINE2)))
+            .cursor_pointer()
+            .child(div().text_color(c(pal::ACC)).child("▦"))
+            .child(div().text_size(u(fs::MD)).font_weight(FontWeight::SEMIBOLD).child(d.source.table.clone()))
+            .child(
+                div()
+                    .text_size(u(fs::SM))
+                    .text_color(c(pal::SUB))
+                    .child(d.source.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()),
+            )
+            .when(multi, |e| e.child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(format!("表 {} つ ▾", d.info.tables.len()))))
+            .tooltip(tip(format!(
+                "{}\n{}",
+                d.source.path.display(),
+                if multi { "押すと、このファイルのほかの表に替えられます" } else { "" }
+            )))
+            .on_click(cx.listener(move |me, _, _, cx| {
+                if multi {
+                    me.tables_open = !me.tables_open;
+                    cx.notify();
+                }
+            }));
+        let status = if let Some(b) = busy {
+            div().text_color(c(pal::ACC)).child(format!("{b}…"))
+        } else if computing {
+            div().text_color(c(pal::ACC)).child("数えています…")
+        } else {
+            div().text_color(c(pal::FAINT)).child(format!(
+                "{} 行 · {} に読み込み",
+                grouped(d.table.rows),
+                gb_core::time::format(d.at).split(' ').nth(1).unwrap_or_default()
+            ))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(10.))
+            .h(u(56.))
+            .px(u(PAD))
+            .bg(c(pal::PANE))
+            .border_b_1()
+            .border_color(c(pal::LINE))
+            .child(img(self.icon.clone()).size(u(26.)))
+            .child(div().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(crate::NAME))
+            .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)).mx(u(4.)))
+            .child(source)
+            .child(div().flex_1())
+            .child(div().text_size(u(fs::SM)).child(status))
+            .child(
+                btn("reload", "↻ 読み直す")
+                    .tooltip(tip("ファイルを読み直す（F5）。ファイルが書き換わったら自動でも読み直します"))
+                    .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.reload(cx))),
+            )
+            .child(
+                btn("open-other", "別のファイル")
+                    .tooltip(tip("ほかのファイルを開く（Ctrl+O）。ファイルを窓へ落としても開けます"))
+                    .on_click(|_, _, cx| pick_file(cx)),
+            )
+            .child(
+                btn_primary("add", "＋ パネルを足す")
+                    .tooltip(tip("パネルを足して、右の欄で組む（Ctrl+N）"))
+                    .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx))),
+            )
+    }
+
+    fn tables_menu(&self, d: &Data, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = d.source.path.clone();
+        div()
+            .absolute()
+            .top(u(52.))
+            .left(u(PAD + 180.))
+            .w(u(360.))
+            .p(u(6.))
+            .bg(c(pal::PANE))
+            .border_1()
+            .border_color(c(pal::LINE))
+            .rounded(u(10.))
+            .shadow_lg()
+            .child(div().px(u(8.)).py(u(4.)).child(heading("このファイルの表")))
+            .children(d.info.tables.iter().enumerate().map(|(i, t)| {
+                let on = t.name == d.source.table;
+                let (p, name) = (path.clone(), t.name.clone());
+                div()
+                    .id(("table", i))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .h(u(34.))
+                    .px(u(10.))
+                    .rounded(u(6.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(c(pal::ACC_SOFT)).text_color(c(pal::ACC)).font_weight(FontWeight::SEMIBOLD))
+                    .hover(|s| s.bg(c(pal::ACC_SOFT)))
+                    .child(div().flex_1().text_size(u(fs::MD)).child(t.name.clone()))
+                    .child(
+                        div()
+                            .text_size(u(fs::SM))
+                            .text_color(c(pal::FAINT))
+                            .child(t.rows.map(|r| format!("{} 行", grouped(r as usize))).unwrap_or_else(|| "ビュー".into())),
+                    )
+                    .on_click(cx.listener(move |me, _, _, cx| {
+                        me.tables_open = false;
+                        let (p, n) = (p.clone(), name.clone());
+                        state(cx).update(cx, |s, cx| s.open_table(p, Some(n), cx));
+                    }))
+            }))
+    }
+
+    fn filterbar(&self, b: &Board, out: Option<&BoardOut>) -> impl IntoElement {
+        let periods = seg().children(Period::PRESETS.iter().enumerate().map(|(i, p)| {
+            let p2 = p.clone();
+            seg_btn(("period", i), p.label(), &b.period == p).on_click(move |_, _, cx| {
+                let p = p2.clone();
+                state(cx).update(cx, |s, cx| s.set_period(p, cx))
+            })
+        }));
+        let range =
+            out.map(|o| {
+                let when = match o.range {
+                    Some((a, z)) => {
+                        let (a, z) = (gb_core::time::format(a), gb_core::time::format(z - 1));
+                        format!("{}〜{}", a.split(' ').next().unwrap_or(""), z.split(' ').next().unwrap_or(""))
+                    }
+                    None => "全部の行".into(),
+                };
+                div().flex().items_baseline().gap(u(8.)).child(div().text_size(u(fs::MD)).text_color(c(pal::TXT)).child(when)).child(
+                    div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(format!("{} / {} 行", grouped(o.rows), grouped(o.total))),
+                )
+            });
+        let chips = b.slicers.iter().enumerate().map(|(i, f)| {
+            chip(
+                ("slicer", i),
+                div().flex().items_center().gap(u(6.)).child(f.label()).child(div().text_color(c(pal::PICK_INK)).child("✕")),
+                Tone::Pick,
+            )
+            .cursor_pointer()
+            .hover(|s| s.border_color(c(pal::PICK)))
+            .tooltip(tip("この絞り込みを外す"))
+            .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_slicer(i, cx)))
+        });
+        let problems = out.map(|o| o.problems.clone()).unwrap_or_default();
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(u(12.))
+            .min_h(u(52.))
+            .px(u(PAD))
+            .py(u(8.))
+            .bg(c(pal::PANE))
+            .border_b_1()
+            .border_color(c(pal::LINE))
+            .child(
+                div()
+                    .text_size(u(fs::SM))
+                    .text_color(c(pal::SUB))
+                    .child(format!("期間（{}）", b.time_column.clone().unwrap_or_else(|| "日時の列なし".into()))),
+            )
+            .child(if b.time_column.is_some() { periods.into_any_element() } else { div().into_any_element() })
+            .children(range)
+            .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)))
+            .children(chips)
+            .when(b.slicers.is_empty(), |d| {
+                d.child(div().text_size(u(fs::SM)).text_color(c(pal::FAINT)).child("横棒を押すと、その値でボード全体を絞れます"))
+            })
+            .when(b.slicers.len() > 1, |d| {
+                d.child(
+                    btn_quiet("clear", "全部外す")
+                        .text_size(u(fs::SM))
+                        .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.clear_slicers(cx))),
+                )
+            })
+            .children(problems.into_iter().enumerate().map(|(i, p)| chip(("problem", i), p, Tone::Bad)))
+    }
+
+    fn sidebar(&self, d: &Data, b: &Board) -> impl IntoElement {
+        let rows = d.stats.iter().enumerate().map(|(i, s)| {
+            let name = s.name.clone();
+            let is_axis = b.time_column.as_deref() == Some(s.name.as_str());
+            let add_name = s.name.clone();
+            let axis = (s.kind == Kind::Time).then(|| {
+                if is_axis {
+                    chip(("axis", i), "期間の列", Tone::Ok).tooltip(tip("期間と推移は、この列の日時で数えます"))
+                } else {
+                    let n = name.clone();
+                    chip(("axis", i), "期間の列にする", Tone::Plain)
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(c(pal::ACC)))
+                        .tooltip(tip("期間と推移を、この列の日時で数える"))
+                        .on_click(move |_, _, cx| {
+                            let n = n.clone();
+                            state(cx).update(cx, |s, cx| s.edit(cx, |b| b.time_column = Some(n)))
+                        })
+                }
+            });
+            div()
+                .id(("col", i))
+                .group("col")
+                .flex()
+                .items_center()
+                .gap(u(8.))
+                .min_h(u(44.))
+                .px(u(8.))
+                .py(u(4.))
+                .rounded(u(8.))
+                .hover(|s| s.bg(c(pal::SURFACE)))
+                .child(kind_mark(s.kind))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(u(fs::MD)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(s.name.clone()))
+                        .child(
+                            div()
+                                .text_size(u(fs::XS))
+                                .text_color(c(pal::FAINT))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(column_note(s)),
+                        )
+                        .children(axis.map(|a| div().pt(u(4.)).child(a))),
+                )
+                .child(div().opacity(0.).group_hover("col", |s| s.opacity(1.)).child(
+                    btn_quiet(("add-col", i), "＋").tooltip(tip(add_words(s))).on_click(move |_, _, cx| {
+                        let n = add_name.clone();
+                        state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                    }),
+                ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .w(u(SIDE_W))
+            .flex_none()
+            .h_full()
+            .bg(c(pal::PANE))
+            .border_r_1()
+            .border_color(c(pal::LINE))
+            .child(div().flex().items_baseline().gap(u(8.)).px(u(16.)).pt(u(16.)).pb(u(8.)).child(heading("データの列")).child(
+                div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(format!("{} 列 · {} 行", d.stats.len(), grouped(d.table.rows))),
+            ))
+            .child(div().id("columns").flex_1().min_h_0().overflow_y_scroll().px(u(8.)).children(rows))
+            .children(
+                d.table
+                    .notes
+                    .iter()
+                    .take(3)
+                    .map(|n| div().px(u(16.)).py(u(4.)).text_size(u(fs::XS)).text_color(c(pal::PICK_INK)).child(n.clone())),
+            )
+            .child(
+                div().p(u(12.)).border_t_1().border_color(c(pal::LINE)).child(
+                    btn_quiet("reset", "↺ ボードを最初の形に戻す")
+                        .w_full()
+                        .text_size(u(fs::SM))
+                        .tooltip(tip("表の形から組み直す（今のパネルは消えます）"))
+                        .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.reset_board(cx))),
+                ),
+            )
+    }
+
+    fn grid(&self, b: &Board, out: Option<&Arc<BoardOut>>, editing: Option<u64>, stale: bool, cols: u8) -> impl IntoElement {
+        let scale = |s: Size| if cols >= 12 { s } else { Size { w: ((s.w as u32 * cols as u32).div_ceil(12) as u8).max(1), h: s.h } };
+        let cells = flow(&b.panels.iter().map(|p| scale(p.size)).collect::<Vec<_>>(), cols);
+        let rows = cells.iter().map(|c| c.y as f32 + c.h as f32).fold(0.0, f32::max);
+        let step = panel::ROW_H + panel::GAP;
+        let items = b.panels.iter().zip(&cells).map(|(p, cell)| {
+            let o = out.and_then(|o| o.panels.iter().find(|(id, _)| *id == p.id)).map(|(_, o)| o);
+            div()
+                .absolute()
+                .left(relative(cell.x as f32 / cols as f32))
+                .w(relative(cell.w as f32 / cols as f32))
+                .top(u(cell.y as f32 * step))
+                .h(u(cell.h as f32 * step))
+                .pr(u(panel::GAP))
+                .pb(u(panel::GAP))
+                .child(panel::panel(p, o, b, editing == Some(p.id), stale))
+        });
+        div().id("grid").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+            div()
+                .pl(u(PAD))
+                .pr(u(PAD - panel::GAP))
+                .pt(u(PAD))
+                .pb(u(PAD))
+                .child(div().relative().w_full().h(u(rows * step)).children(items)),
+        )
+    }
+
+    fn note(&self, n: Option<Note>) -> Option<impl IntoElement> {
+        let n = n?;
+        Some(
+            div().absolute().bottom(u(24.)).left_0().right_0().flex().justify_center().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(14.))
+                    .px(u(16.))
+                    .py(u(10.))
+                    .rounded(u(10.))
+                    .bg(if n.bad { c(pal::BAD) } else { c(pal::TXT) })
+                    .text_color(c(pal::PANE))
+                    .text_size(u(fs::MD))
+                    .shadow_lg()
+                    .child(n.text.clone())
+                    .when(n.undo, |d| {
+                        d.child(
+                            div()
+                                .id("undo")
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(pal::PICK))
+                                .cursor_pointer()
+                                .child("元に戻す")
+                                .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.undo_remove(cx))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("note-x")
+                            .text_color(alpha(0xffffff, 0.7))
+                            .cursor_pointer()
+                            .child("✕")
+                            .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.dismiss_note(cx))),
+                    ),
+            ),
+        )
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (data, board, out, editing, computing, busy, note) = {
+            let s = state(cx).read(cx);
+            (s.data.clone(), s.board.clone(), s.out.clone(), s.editing, s.computing, s.busy.clone(), s.note.clone())
+        };
+        let root = div()
+            .id("main")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c(pal::BG))
+            .text_color(c(pal::TXT))
+            .font_family(crate::theme::ui_font())
+            .on_action(|_: &OpenFile, _, cx| pick_file(cx))
+            .on_action(|_: &Reload, _, cx| state(cx).update(cx, |s, cx| s.reload(cx)))
+            .on_action(|_: &AddPanel, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx)))
+            .on_action(cx.listener(|me, _: &CloseTop, _, cx| {
+                if me.tables_open {
+                    me.tables_open = false;
+                    cx.notify();
+                } else {
+                    state(cx).update(cx, |s, cx| s.set_editing(None, cx));
+                }
+            }))
+            .on_drop(|paths: &ExternalPaths, _, cx| open_dropped(paths, cx))
+            .drag_over::<ExternalPaths>(|st, _, _, _| st.bg(c(pal::DROP)));
+
+        let (Some(d), Some(b)) = (data, board) else {
+            let note = self.note(note).map(|n| n.into_any_element());
+            return root.child(welcome::welcome(self.icon.clone(), cx)).children(note);
+        };
+        let editing = editing.filter(|id| b.panel(*id).is_some());
+        let stale = computing && out.is_some();
+        // 組む欄の見出しを、組んでいるパネルに合わせる
+        if editing != self.title_for {
+            self.title_for = editing;
+            let v = editing.and_then(|id| b.panel(id)).map(|p| p.title.clone()).unwrap_or_default();
+            self.title.update(cx, |i, cx| i.set_value(v, window, cx));
+        }
+        let note = self.note(note).map(|n| n.into_any_element());
+        let topbar = self.topbar(busy.as_deref(), computing, &d, cx);
+        let width = f32::from(window.viewport_size().width) - SIDE_W - if editing.is_some() { editor::WIDTH } else { 0. };
+        let cols = if width < 1000. { 6 } else { 12 };
+        let ed = editing.and_then(|id| b.panel(id)).map(|p| editor::editor(p, &d, &b, &self.title));
+        let menu = self.tables_open.then(|| self.tables_menu(&d, cx));
+        root.child(topbar)
+            .child(self.filterbar(&b, out.as_deref()))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(&d, &b))
+                    .child(self.grid(&b, out.as_ref(), editing, stale, cols))
+                    .children(ed),
+            )
+            .children(menu)
+            .children(note)
+    }
+}

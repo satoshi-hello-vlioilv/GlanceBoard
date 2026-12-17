@@ -1,0 +1,41 @@
+//! GlanceBoard の画面（GPUI）。起動は `exe/main.rs`、絵の確かめは `examples/shoot.rs`。
+
+pub mod state;
+pub mod theme;
+pub mod views;
+pub mod widgets;
+
+#[cfg(test)]
+mod icon;
+
+pub use gpui_kit_assets::Assets;
+
+use gpui::{App, Image, ImageFormat};
+use std::sync::Arc;
+
+/// アプリの名前（窓の題・起動画面・アイコンの資料で同じ物を使う）。
+pub const NAME: &str = "GlanceBoard";
+/// 名前の下の一言。
+pub const SUBTITLE: &str = "ひと目で分かるダッシュボード";
+/// 窓の識別（Linux のデスクトップ）。
+pub const APP_ID: &str = "dev.glanceboard.GlanceBoard";
+/// アイコン（build.rs が描いた 256px の PNG）。
+pub const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"));
+
+pub fn icon() -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Png, ICON_PNG.to_vec()))
+}
+
+/// 窓を開く前に 1 度だけ呼ぶ（部品・色・キー）。
+pub fn init(cx: &mut App) {
+    gpui_component::init(cx);
+    theme::apply(cx);
+    views::bind_keys(cx);
+}
+
+/// 画面の根（部品集の Root の中に本体）。起動画面から差し替えるとき（`Window::replace_root`）と撮影で使う。
+pub fn main_root(window: &mut gpui::Window, cx: &mut gpui::Context<gpui_component::Root>) -> gpui_component::Root {
+    use gpui::AppContext;
+    let v = cx.new(|cx| views::MainView::new(icon(), window, cx));
+    gpui_component::Root::new(v, window, cx)
+}

@@ -1,0 +1,25 @@
+[package]
+name = "glanceboard-core"
+description = "GlanceBoard の中身: Parquet・SQLite を読む・列の型をそろえる・絞る・集計する・ボードの定義と保存（窓に依らない）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "gb_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Parquet（Arrow の列のまま読む。圧縮は snappy・zstd・lz4・gzip・brotli のどれでも読める）
+parquet = { version = "=60.2.0", default-features = true }
+arrow-array = "=60.2.0"
+arrow-schema = "=60.2.0"
+# SQLite（exe に組み込む。共有のファイルは読むだけで開く）
+rusqlite = { version = "0.37", features = ["bundled", "column_decltype"] }
+
+[dev-dependencies]

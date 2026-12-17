@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      # このリポジトリは SHA-256 の git。actions/checkout は 64 字の commit を名前と取り違えるので、git で直に取り出す
+      - name: 取り出す（SHA-256 の git）
+        shell: bash
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "$SHA"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: "窓を作る部品（GPUI: X・キー配列・字・Vulkan の描き手 lavapipe）と日本語の字"
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb-xkb-dev libvulkan-dev mesa-vulkan-drivers libasound2-dev libfontconfig1-dev libfreetype-dev pkg-config fonts-noto-cjk
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: 書式（rustfmt）
+        run: cargo fmt --all -- --check
+      - name: 組み立て
+        run: cargo build --locked --workspace --all-targets
+      - name: clippy（警告も止める）
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: 試験（読み込み・集計・ボードの自動の組み・色の読みやすさ・アイコン）
+        run: cargo test --locked --workspace
+      - name: 画面を撮る（2160×1440・125% ほか 3 つの大きさ）
+        continue-on-error: true
+        run: cargo run --locked -p glanceboard --example shoot -- "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots/
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # このリポジトリは SHA-256 の git。actions/checkout は 64 字の commit を名前と取り違えるので、git で直に取り出す
+      - name: 取り出す（SHA-256 の git）
+        shell: bash
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch -q --depth 1 origin "$SHA"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: 試験（Windows）
+        run: cargo test --locked --workspace
+      - name: exe を作る
+        run: cargo build --release --locked -p glanceboard
+      - name: 起動の確かめ（窓が開いて 20 秒落ちない）
+        run: |
+          $env:GB_HOME = "$env:RUNNER_TEMP\gb-home"
+          $p = Start-Process -FilePath "target\release\GlanceBoard.exe" -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Host "起動してすぐ終わりました（終わりの番号 $($p.ExitCode)）"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "起動して 20 秒動いていました"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlanceBoard-windows
+          path: target/release/GlanceBoard.exe
+          if-no-files-found: error

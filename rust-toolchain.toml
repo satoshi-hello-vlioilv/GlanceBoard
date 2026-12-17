@@ -1,0 +1,4 @@
+# 手元と CI の Rust の版（GPUI〈gpui-pre 0.3 系〉は 1.97 では組めない。CI の dtolnay/rust-toolchain も同じ版にそろえる）
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

@@ -1,0 +1,355 @@
+//! ボード（1 つの表を見る、パネルの集まり）とパネルの定義。保存するのはこの形（JSON）。
+//!
+//! 考えさせないための決め:
+//! - 日時の列はボードに 1 つ（期間・推移のグラフ・前の期間との比べはすべてこの列）。パネルごとに選ばせない。
+//! - 期間は「データの最新から」数える。古いファイルを開いても、空のボードにならない。
+//! - 並べ方は 12 列の升に、パネルの幅と高さだけを持たせて左上から詰める（位置の数を覚えさせない・重ならない）。
+
+use crate::query::{Filter, Measure};
+use crate::time::{Bucket, DAY};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// どのファイルのどの表か。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceRef {
+    pub path: PathBuf,
+    pub table: String,
+}
+
+impl SourceRef {
+    /// 札に書く名前（「作業実績 · line.sqlite3」）。
+    pub fn label(&self) -> String {
+        let file = self.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        if crate::load::stem(&self.path) == self.table {
+            file
+        } else {
+            format!("{} · {file}", self.table)
+        }
+    }
+}
+
+/// 見る期間（データの最新の日を終わりに数える）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Period {
+    All,
+    Last { days: u32 },
+    Range { from: i64, to: i64 },
+}
+
+impl Period {
+    /// 期間を選ぶ札（よく使う物だけ。ほかは「期間を決める」から）。
+    pub const PRESETS: [Period; 5] =
+        [Period::Last { days: 1 }, Period::Last { days: 7 }, Period::Last { days: 30 }, Period::Last { days: 90 }, Period::All];
+
+    pub fn label(&self) -> String {
+        match self {
+            Period::All => "全期間".into(),
+            Period::Last { days: 1 } => "最新の日".into(),
+            Period::Last { days } => format!("直近 {days} 日"),
+            Period::Range { from, to } => format!("{}〜{}", crate::time::format(*from), crate::time::format(*to - 1)),
+        }
+    }
+
+    /// 範囲（from を含み to を含まない）。latest はデータの最新の時刻。全期間は None。
+    pub fn range(&self, latest: Option<i64>) -> Option<(i64, i64)> {
+        match self {
+            Period::All => None,
+            Period::Last { days } => {
+                let end = Bucket::Day.floor(latest?) + DAY;
+                Some((end - *days as i64 * DAY, end))
+            }
+            Period::Range { from, to } => Some((*from, *to)),
+        }
+    }
+
+    /// 同じ長さの、すぐ前の期間（前と比べる札）。
+    pub fn previous(&self, latest: Option<i64>) -> Option<(i64, i64)> {
+        let (a, b) = self.range(latest)?;
+        Some((a - (b - a), a))
+    }
+}
+
+/// パネルの見せ方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    /// 大きな数字（前の期間との比べ・小さな推移）
+    Kpi,
+    /// 項目ごとの横棒（多い順）
+    Bar,
+    /// 時の流れの縦棒
+    Column,
+    /// 時の流れの折れ線
+    Line,
+    /// 明細の表
+    Table,
+}
+
+impl View {
+    pub const ALL: [View; 5] = [View::Kpi, View::Bar, View::Column, View::Line, View::Table];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            View::Kpi => "数字",
+            View::Bar => "項目の比べ",
+            View::Column => "推移（棒）",
+            View::Line => "推移（線）",
+            View::Table => "明細",
+        }
+    }
+
+    /// 何に向くか（組む窓の説明。選ぶ前に分かるように）。
+    pub fn hint(self) -> &'static str {
+        match self {
+            View::Kpi => "1 つの数を大きく。前の期間と比べる",
+            View::Bar => "設備・区分などの項目を、多い順に比べる",
+            View::Column => "日・週・月ごとの量の移り変わり",
+            View::Line => "平均・率などの移り変わり",
+            View::Table => "行そのものを、新しい順に見る",
+        }
+    }
+
+    /// 日時の列が要るか。
+    pub fn needs_time(self) -> bool {
+        matches!(self, View::Column | View::Line)
+    }
+
+    /// 新しく作るときの大きさ（幅は 12 列のうち・高さは段）。
+    pub fn default_size(self) -> Size {
+        match self {
+            View::Kpi => Size { w: 3, h: 1 },
+            View::Bar => Size { w: 4, h: 2 },
+            View::Column | View::Line => Size { w: 8, h: 2 },
+            View::Table => Size { w: 12, h: 3 },
+        }
+    }
+}
+
+/// パネルの大きさ（12 列の升の幅・段の高さ）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Size {
+    pub w: u8,
+    pub h: u8,
+}
+
+/// パネル 1 つ。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Panel {
+    pub id: u64,
+    /// 空なら、数え方から自動で付ける
+    #[serde(default)]
+    pub title: String,
+    pub view: View,
+    pub measure: Measure,
+    /// 項目の列（横棒）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// 時の区切り（推移。None は期間の長さから自動）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<Bucket>,
+    /// 横棒の本数
+    #[serde(default = "default_top")]
+    pub top: usize,
+    /// 明細に出す列（空なら左から 8 列）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+    /// このパネルだけの絞り込み
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Filter>,
+    pub size: Size,
+}
+
+fn default_top() -> usize {
+    10
+}
+
+impl Panel {
+    pub fn new(id: u64, view: View, measure: Measure) -> Self {
+        Panel {
+            id,
+            title: String::new(),
+            view,
+            measure,
+            group: None,
+            bucket: None,
+            top: default_top(),
+            columns: vec![],
+            filters: vec![],
+            size: view.default_size(),
+        }
+    }
+
+    /// 見出し（決めていなければ、何を数えたかの言葉）。
+    pub fn title(&self) -> String {
+        if !self.title.trim().is_empty() {
+            return self.title.clone();
+        }
+        let m = self.measure.label();
+        match self.view {
+            View::Kpi => m,
+            View::Bar => match &self.group {
+                Some(g) => format!("{g}ごとの{m}"),
+                None => m,
+            },
+            View::Column | View::Line => format!("{m}の推移"),
+            View::Table => "明細".into(),
+        }
+    }
+}
+
+/// ボード 1 つ。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Board {
+    pub id: String,
+    pub name: String,
+    pub source: SourceRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_column: Option<String>,
+    pub period: Period,
+    /// ボード全体の絞り込み（スライサー・グラフを押して絞った物）
+    #[serde(default)]
+    pub slicers: Vec<Filter>,
+    pub panels: Vec<Panel>,
+}
+
+impl Board {
+    pub fn next_panel_id(&self) -> u64 {
+        self.panels.iter().map(|p| p.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn panel(&self, id: u64) -> Option<&Panel> {
+        self.panels.iter().find(|p| p.id == id)
+    }
+
+    pub fn panel_mut(&mut self, id: u64) -> Option<&mut Panel> {
+        self.panels.iter_mut().find(|p| p.id == id)
+    }
+
+    /// 列の値のスライサーを入れる・外す（同じ列の札は 1 つにまとめる）。
+    pub fn toggle_value(&mut self, column: &str, value: &str) {
+        use crate::query::Cond;
+        if let Some(i) = self.slicers.iter().position(|f| f.column == column && matches!(f.cond, Cond::In { .. })) {
+            if let Cond::In { values } = &mut self.slicers[i].cond {
+                if let Some(k) = values.iter().position(|v| v == value) {
+                    values.remove(k);
+                } else {
+                    values.push(value.to_string());
+                }
+                if values.is_empty() {
+                    self.slicers.remove(i);
+                }
+            }
+        } else {
+            self.slicers.push(Filter::is_in(column, vec![value.to_string()]));
+        }
+    }
+
+    /// その列で、その値を選んでいるか（グラフの棒を強める）。
+    pub fn is_picked(&self, column: &str, value: &str) -> bool {
+        self.slicers
+            .iter()
+            .any(|f| f.column == column && matches!(&f.cond, crate::query::Cond::In { values } if values.iter().any(|v| v == value)))
+    }
+
+    /// 列でスライサーを使っているか。
+    pub fn slices(&self, column: &str) -> bool {
+        self.slicers.iter().any(|f| f.column == column)
+    }
+}
+
+/// 升に並べた位置（12 列・段）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub x: u8,
+    pub y: u16,
+    pub w: u8,
+    pub h: u8,
+}
+
+/// パネルを並べた順に、左上から詰めて置く（空いた所に収まる物は前へ詰める）。cols: 列の数（狭い窓では減らす）。
+pub fn flow(sizes: &[Size], cols: u8) -> Vec<Cell> {
+    let cols = cols.max(1);
+    let mut used: Vec<Vec<bool>> = vec![];
+    let free = |used: &Vec<Vec<bool>>, x: u8, y: u16, w: u8, h: u8| {
+        (y..y + h as u16).all(|r| (x..x + w).all(|c| used.get(r as usize).is_none_or(|row| !row[c as usize])))
+    };
+    sizes
+        .iter()
+        .map(|s| {
+            let w = s.w.clamp(1, cols);
+            let h = s.h.max(1);
+            let mut y = 0u16;
+            loop {
+                if let Some(x) = (0..=cols - w).find(|&x| free(&used, x, y, w, h)) {
+                    for r in y..y + h as u16 {
+                        while used.len() <= r as usize {
+                            used.push(vec![false; cols as usize]);
+                        }
+                        for c in x..x + w {
+                            used[r as usize][c as usize] = true;
+                        }
+                    }
+                    return Cell { x, y, w, h };
+                }
+                y += 1;
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::parse;
+
+    #[test]
+    fn periods_count_back_from_the_latest_data() {
+        let latest = parse("2026-10-02 14:05").unwrap();
+        let p = Period::Last { days: 7 };
+        assert_eq!(p.range(Some(latest)), Some((parse("2026-09-26").unwrap(), parse("2026-10-03").unwrap())));
+        assert_eq!(p.previous(Some(latest)), Some((parse("2026-09-19").unwrap(), parse("2026-09-26").unwrap())));
+        assert_eq!(Period::All.range(Some(latest)), None);
+        assert_eq!(p.range(None), None, "日時の列が無ければ期間で絞らない");
+        assert_eq!(Period::Last { days: 1 }.label(), "最新の日");
+    }
+
+    #[test]
+    fn panels_pack_without_overlap() {
+        let s = |w, h| Size { w, h };
+        let cells = flow(&[s(3, 1), s(3, 1), s(3, 1), s(3, 1), s(8, 2), s(4, 2), s(12, 3)], 12);
+        assert_eq!(cells[3], Cell { x: 9, y: 0, w: 3, h: 1 });
+        assert_eq!(cells[4], Cell { x: 0, y: 1, w: 8, h: 2 });
+        assert_eq!(cells[5], Cell { x: 8, y: 1, w: 4, h: 2 });
+        assert_eq!(cells[6], Cell { x: 0, y: 3, w: 12, h: 3 });
+        // 空いた所に後の小さな物が入る
+        let cells = flow(&[s(8, 1), s(6, 1), s(4, 1)], 12);
+        assert_eq!(cells[2], Cell { x: 8, y: 0, w: 4, h: 1 });
+        // 狭い窓（6 列）では幅を詰める
+        let cells = flow(&[s(12, 1), s(3, 1)], 6);
+        assert_eq!(cells[0].w, 6);
+    }
+
+    #[test]
+    fn toggling_a_value_builds_one_chip_per_column() {
+        let mut b = Board {
+            id: "b".into(),
+            name: "x".into(),
+            source: SourceRef { path: "a.parquet".into(), table: "a".into() },
+            time_column: None,
+            period: Period::All,
+            slicers: vec![],
+            panels: vec![],
+        };
+        b.toggle_value("設備", "CR1");
+        b.toggle_value("設備", "SL2");
+        assert_eq!(b.slicers.len(), 1);
+        assert!(b.is_picked("設備", "SL2"));
+        b.toggle_value("設備", "CR1");
+        b.toggle_value("設備", "SL2");
+        assert!(b.slicers.is_empty(), "最後の値を外すと札も消える");
+        let j = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
+    }
+}

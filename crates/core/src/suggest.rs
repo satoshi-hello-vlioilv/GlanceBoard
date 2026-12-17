@@ -1,0 +1,199 @@
+//! 表の形から、最初のボードを組む（開いたらすぐに何かが見える。白紙から作らせない）。
+//!
+//! 並びは「全体 → 内訳 → 推移 → 明細」（上から粗く、下へ細かく）。
+//! - 上の段: 数字（件数・主な数の合計・はい/いいえの割合）
+//! - 次の段: 項目ごとの横棒（種類の少ない、意味のありそうな列から）と、件数の推移
+//! - 下の段: 明細（新しい順）
+
+use crate::board::{Board, Panel, Period, SourceRef, View};
+use crate::profile::ColumnStat;
+use crate::query::{Agg, Measure};
+use crate::table::{Kind, Table};
+use crate::time::DAY;
+
+/// 日時の列のうち、ボードの時の軸に向く物（名前に「開始」「日時」「日付」…があれば先）。
+pub fn time_column(stats: &[ColumnStat]) -> Option<String> {
+    let rank = |n: &str| {
+        let l = n.to_lowercase();
+        let hints = ["開始", "日時", "日付", "date", "time", "時刻", "start", "created"];
+        hints.iter().position(|h| l.contains(h)).unwrap_or(hints.len())
+    };
+    stats.iter().filter(|s| s.kind == Kind::Time && s.nulls < usize::MAX).min_by_key(|s| (rank(&s.name), s.nulls)).map(|s| s.name.clone())
+}
+
+/// 数える数の列の候補（番号らしい列・ほぼ空の列は外す）。
+/// 量らしい列（足して意味のある物）を前へ、寸法・率らしい列（足しても意味のない物）を後ろへ。ほかは表の左から。
+fn numbers(stats: &[ColumnStat], rows: usize) -> Vec<&ColumnStat> {
+    let mut v: Vec<&ColumnStat> =
+        stats.iter().filter(|s| s.kind.is_numeric() && !s.identifier && s.nulls * 2 < rows.max(1) && s.min != s.max).collect();
+    v.sort_by_key(|s| measure_rank(&s.name));
+    v
+}
+
+/// 数の列の名前から、合計に向くかの順位（0: 量らしい、1: 分からない、2: 寸法・率らしい）。
+pub fn measure_rank(name: &str) -> u8 {
+    let l = name.to_lowercase();
+    const AMOUNT: [&str; 16] =
+        ["重量", "数量", "個数", "本数", "枚数", "金額", "売上", "出来高", "生産", "量", "kg", "qty", "amount", "weight", "count", "sales"];
+    const SIZE: [&str; 15] = ["mm", "幅", "厚", "長さ", "径", "温度", "速度", "率", "%", "℃", "rate", "temp", "width", "length", "ratio"];
+    if AMOUNT.iter().any(|h| l.contains(h)) {
+        0
+    } else if SIZE.iter().any(|h| l.contains(h)) {
+        2
+    } else {
+        1
+    }
+}
+
+/// 項目として分ける列の候補（種類の少ない順を少し優先しつつ、表の左の列から）。
+fn categories(stats: &[ColumnStat]) -> Vec<&ColumnStat> {
+    let mut v: Vec<&ColumnStat> =
+        stats.iter().filter(|s| s.categorical && !s.identifier && matches!(s.kind, Kind::Text | Kind::Int)).collect();
+    // 2 種類だけの列（はい/いいえに近い）は横棒より数字に向くので後ろへ
+    v.sort_by_key(|s| s.distinct <= 2);
+    v
+}
+
+/// 最初のボードを組む。
+pub fn auto_board(source: &SourceRef, t: &Table, stats: &[ColumnStat]) -> Board {
+    let time = time_column(stats);
+    let mut panels: Vec<Panel> = vec![];
+    fn add(panels: &mut Vec<Panel>, view: View, measure: Measure) -> &mut Panel {
+        panels.push(Panel::new(panels.len() as u64 + 1, view, measure));
+        panels.last_mut().expect("今入れた")
+    }
+
+    // 上の段: 数字（多くて 4 つ = 12 列を 3 ずつ）
+    add(&mut panels, View::Kpi, Measure::count());
+    let nums = numbers(stats, t.rows);
+    if let Some(n) = nums.first() {
+        add(&mut panels, View::Kpi, Measure::of(Agg::Sum, &n.name));
+    }
+    if let Some(b) = stats.iter().find(|s| s.kind == Kind::Bool) {
+        add(&mut panels, View::Kpi, Measure::of(Agg::Mean, &b.name)).title = format!("{}の割合", b.name);
+    }
+    if let Some(n) = nums.get(1) {
+        add(&mut panels, View::Kpi, Measure::of(Agg::Mean, &n.name));
+    }
+    if let Some(id) = stats.iter().find(|s| s.identifier && s.kind == Kind::Text) {
+        if panels.len() < 4 {
+            add(&mut panels, View::Kpi, Measure::of(Agg::Distinct, &id.name));
+        }
+    }
+    // 数字の段を 12 列にちょうど並べる
+    let k = panels.len() as u8;
+    for p in panels.iter_mut() {
+        p.size.w = 12 / k.max(1);
+    }
+
+    // 次の段: 推移と、項目ごとの横棒
+    let cats = categories(stats);
+    let main = nums.first().map(|n| Measure::of(Agg::Sum, &n.name)).unwrap_or_else(Measure::count);
+    if time.is_some() {
+        add(&mut panels, View::Column, Measure::count());
+    }
+    let mut bars = cats.iter().take(if time.is_some() { 3 } else { 4 });
+    if let Some(c) = bars.next() {
+        add(&mut panels, View::Bar, Measure::count()).group = Some(c.name.clone());
+    }
+    for c in bars {
+        add(&mut panels, View::Bar, main.clone()).group = Some(c.name.clone());
+    }
+    if time.is_some() && main.column.is_some() {
+        add(&mut panels, View::Line, main.clone());
+    }
+
+    // 下の段: 明細
+    add(&mut panels, View::Table, Measure::count());
+
+    // 1 段に収まるよう、横棒と推移の幅を詰める（升の右に穴を残さない）
+    fit_rows(&mut panels);
+
+    let span = time.as_deref().and_then(|c| crate::query::time_span(t, None, c));
+    let period = match span {
+        Some((a, z)) if z - a > 30 * DAY => Period::Last { days: 30 },
+        _ => Period::All,
+    };
+    Board { id: board_id(source), name: source.label(), source: source.clone(), time_column: time, period, slicers: vec![], panels }
+}
+
+/// 升の右に穴が残る所は、その左のパネルを穴の端まで広げる（並べ直して、穴が無くなるまで）。
+fn fit_rows(panels: &mut [Panel]) {
+    for _ in 0..panels.len() * 12 {
+        let cells = crate::board::flow(&panels.iter().map(|p| p.size).collect::<Vec<_>>(), 12);
+        let busy = |x: u8, y: u16| cells.iter().any(|c| c.x <= x && x < c.x + c.w && c.y <= y && y < c.y + c.h as u16);
+        // 右隣の 1 列が、そのパネルの高さぶん全部空いている物
+        let grow = cells.iter().position(|c| c.x + c.w < 12 && (c.y..c.y + c.h as u16).all(|y| !busy(c.x + c.w, y)));
+        match grow {
+            Some(i) => panels[i].size.w += 1,
+            None => return,
+        }
+    }
+}
+
+/// ボードの名前の元（ファイルと表から決まる。同じ物を開き直したら、同じボードに戻る）。
+pub fn board_id(s: &SourceRef) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn amounts_come_before_sizes() {
+        assert_eq!(measure_rank("重量kg"), 0);
+        assert_eq!(measure_rank("板厚mm"), 2);
+        assert_eq!(measure_rank("Weight"), 0);
+        assert_eq!(measure_rank("点数"), 1);
+    }
+    use crate::time::parse;
+
+    fn board(n: usize) -> (Table, Board) {
+        let t = crate::sample::table(n, parse("2026-10-02 12:00").unwrap());
+        let b = auto_board(&SourceRef { path: "見本.sqlite3".into(), table: t.name.clone() }, &t, &crate::profile::profile(&t));
+        (t, b)
+    }
+
+    #[test]
+    fn the_sample_gets_a_full_board() {
+        let (_, b) = board(3000);
+        assert_eq!(b.time_column.as_deref(), Some("開始日時"));
+        assert_eq!(b.period, Period::Last { days: 30 });
+        let views: Vec<View> = b.panels.iter().map(|p| p.view).collect();
+        assert_eq!(views.iter().filter(|v| **v == View::Kpi).count(), 4, "{views:?}");
+        assert!(views.contains(&View::Bar) && views.contains(&View::Column) && views.last() == Some(&View::Table));
+        assert!(b.panels.iter().any(|p| p.group.as_deref() == Some("設備")));
+        assert!(b.panels.iter().any(|p| p.title() == "良品の割合"));
+        // どの段も 12 列ちょうど（右に穴が無い）
+        let cells = crate::board::flow(&b.panels.iter().map(|p| p.size).collect::<Vec<_>>(), 12);
+        let bottom = cells.iter().map(|c| c.y + c.h as u16).max().unwrap();
+        for y in 0..bottom {
+            let used: u8 = cells.iter().filter(|c| c.y <= y && y < c.y + c.h as u16).map(|c| c.w).sum();
+            assert_eq!(used, 12, "段 {y}: {cells:?}");
+        }
+        // 開き直しても同じ名前
+        assert_eq!(b.id, board(10).1.id);
+    }
+
+    #[test]
+    fn a_table_without_time_still_gets_a_board() {
+        use crate::table::{Column, Data};
+        let t = Table::new(
+            "設備マスタ",
+            vec![
+                Column::new("設備", Data::Text { dict: vec!["A".into(), "B".into(), "C".into()], codes: vec![0, 1, 2, 0] }),
+                Column::new("能力t", Data::Float(vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)])),
+            ],
+        );
+        let b = auto_board(&SourceRef { path: "m.sqlite3".into(), table: "設備マスタ".into() }, &t, &crate::profile::profile(&t));
+        assert_eq!(b.time_column, None);
+        assert_eq!(b.period, Period::All);
+        assert!(b.panels.iter().all(|p| !p.view.needs_time()));
+        let o = crate::eval::eval(&t, &b);
+        assert!(o.panels.iter().all(|(_, o)| !matches!(o, crate::eval::Out::Problem(_))), "{o:?}");
+    }
+}

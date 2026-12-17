@@ -1,0 +1,139 @@
+//! 列の性質（左の「データ」の欄と、パネルの組み立て・最初のボードの組み方が使う）。
+
+use crate::query::{key_text, BLANK};
+use crate::table::{Data, Kind, Table, NULL};
+use std::collections::HashMap;
+
+/// 列 1 つの性質。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnStat {
+    pub name: String,
+    pub kind: Kind,
+    pub nulls: usize,
+    /// 種類の数（数えるのを途中でやめたら、その時の数で `distinct_capped` が真）
+    pub distinct: usize,
+    pub distinct_capped: bool,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// 多い値の上位（字と件数。文字・整数・はい/いいえの列）
+    pub top: Vec<(String, usize)>,
+    /// 項目として分けるのに向く（種類が 2〜60）
+    pub categorical: bool,
+    /// 番号らしい（名前が ID・番号・No・コード、または値がほぼ全部違う）
+    pub identifier: bool,
+}
+
+/// 種類を数える上限（これを超えたら数えるのをやめる）。
+const DISTINCT_CAP: usize = 50_000;
+
+fn looks_like_id(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["id", "番号", "no", "コード", "code", "key", "lot", "ロット", "シリアル", "serial"].iter().any(|k| n.contains(k))
+}
+
+pub fn profile(t: &Table) -> Vec<ColumnStat> {
+    t.columns
+        .iter()
+        .map(|c| {
+            let kind = c.kind();
+            let nulls = (0..t.rows).filter(|&r| c.is_null(r)).count();
+            let (mut min, mut max) = (None::<f64>, None::<f64>);
+            for r in 0..t.rows {
+                if let Some(x) = c.num(r) {
+                    min = Some(min.map_or(x, |m| m.min(x)));
+                    max = Some(max.map_or(x, |m| m.max(x)));
+                }
+            }
+            let (distinct, capped, top) = match &c.data {
+                Data::Text { dict, codes } => {
+                    let mut n = vec![0usize; dict.len()];
+                    codes.iter().filter(|&&k| k != NULL).for_each(|&k| n[k as usize] += 1);
+                    let used = n.iter().filter(|&&x| x > 0).count();
+                    let mut top: Vec<(String, usize)> =
+                        n.iter().enumerate().filter(|(_, &x)| x > 0).map(|(i, &x)| (dict[i].to_string(), x)).collect();
+                    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    top.truncate(12);
+                    (used, false, top)
+                }
+                Data::Float(_) | Data::Time(_) => {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut capped = false;
+                    for r in 0..t.rows {
+                        if let Some(x) = c.num(r) {
+                            seen.insert(x.to_bits());
+                            if seen.len() >= DISTINCT_CAP {
+                                capped = true;
+                                break;
+                            }
+                        }
+                    }
+                    (seen.len(), capped, vec![])
+                }
+                Data::Int(_) | Data::Bool(_) => {
+                    let mut m: HashMap<String, usize> = HashMap::new();
+                    let mut capped = false;
+                    for r in 0..t.rows {
+                        if c.is_null(r) {
+                            continue;
+                        }
+                        *m.entry(key_text(c, r)).or_default() += 1;
+                        if m.len() >= DISTINCT_CAP {
+                            capped = true;
+                            break;
+                        }
+                    }
+                    let mut top: Vec<(String, usize)> = m.into_iter().collect();
+                    let d = top.len();
+                    top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                    top.truncate(12);
+                    (d, capped, top)
+                }
+            };
+            let filled = t.rows - nulls;
+            let identifier =
+                looks_like_id(&c.name) || (filled > 50 && distinct * 10 >= filled * 9 && kind != Kind::Time && kind != Kind::Float);
+            let categorical = matches!(kind, Kind::Text | Kind::Int | Kind::Bool) && (2..=60).contains(&distinct) && !identifier;
+            let top = if nulls > 0 && matches!(kind, Kind::Text | Kind::Int | Kind::Bool) {
+                let mut v = top;
+                v.push((BLANK.into(), nulls));
+                v.sort_by_key(|x| std::cmp::Reverse(x.1));
+                v.truncate(12);
+                v
+            } else {
+                top
+            };
+            ColumnStat { name: c.name.clone(), kind, nulls, distinct, distinct_capped: capped, min, max, top, categorical, identifier }
+        })
+        .collect()
+}
+
+/// 列の値の一覧（スライサーの選び。多い順・上限つき）。
+pub fn values(t: &Table, column: &str, limit: usize) -> Vec<(String, usize)> {
+    let Some(c) = t.col(column) else { return vec![] };
+    let mut m: HashMap<String, usize> = HashMap::new();
+    for r in 0..t.rows {
+        *m.entry(key_text(c, r)).or_default() += 1;
+    }
+    let mut v: Vec<_> = m.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(limit);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_categories_from_identifiers() {
+        let t = crate::sample::table(600, crate::time::parse("2026-10-02 12:00").unwrap());
+        let p = profile(&t);
+        let get = |n: &str| p.iter().find(|s| s.name == n).unwrap();
+        assert!(get("設備").categorical && !get("設備").identifier);
+        assert!(get("ロット番号").identifier && !get("ロット番号").categorical);
+        assert_eq!(get("開始日時").kind, Kind::Time);
+        assert!(get("重量kg").min.unwrap() > 0.0);
+        assert!(get("不良区分").top.iter().any(|(k, _)| k == "なし"));
+        assert_eq!(values(&t, "直", 10).len(), 3);
+    }
+}
