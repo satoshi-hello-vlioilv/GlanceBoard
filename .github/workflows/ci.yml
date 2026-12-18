@@ -42,6 +42,9 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: 試験（読み込み・集計・ボードの自動の組み・色の読みやすさ・アイコン）
         run: cargo test --locked --workspace
+      - name: 速さを測る（100 万行。目標を超えると ✗。CI の機械は揺れるので止めない）
+        continue-on-error: true
+        run: cargo run --locked --release -p glanceboard-core --example bench -- 1000000 --check
       - name: 画面を撮る（2160×1440・125% ほか 3 つの大きさ）
         continue-on-error: true
         run: cargo run --locked -p glanceboard --example shoot -- "$RUNNER_TEMP/shots"

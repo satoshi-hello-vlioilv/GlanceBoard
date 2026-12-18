@@ -246,8 +246,121 @@ pub fn own_columns(p: &Panel) -> Vec<&str> {
     v
 }
 
+/// 前に数えた答え（同じ表・同じ期間と絞り込みなら、組み方の変わっていないパネルは数え直さない）。
+/// 表が替わったら使わない（呼ぶ側が、表と組で持つ）。
+#[derive(Clone, Debug, Default)]
+pub struct Memo {
+    /// 期間・絞り込み・日時の列の指紋
+    ctx: Option<u64>,
+    /// ボード全体の答えのうち、パネル以外（最新の時刻・期間・行の数・注意）
+    head: BoardOut,
+    /// パネルの組み方の指紋 → 答え
+    panels: std::collections::HashMap<u64, Out>,
+    /// 絞った行（今の期間・前の期間・自分の列を外した物）。組み直しても期間と絞り込みが同じなら使い回す
+    rows: Picked,
+}
+
+/// 絞った行の置き場。
+type Picked = std::collections::HashMap<Sel, std::sync::Arc<Vec<u32>>>;
+
+/// どう絞った行か。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Sel {
+    /// 今の期間・すべての絞り込み
+    Base,
+    /// 前の期間・すべての絞り込み
+    Prev,
+    /// 今の期間・この列の絞り込みを外した物
+    Own(Vec<String>),
+}
+
+impl Memo {
+    /// 覚えている答えの数（試験用）。
+    pub fn len(&self) -> usize {
+        self.panels.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.panels.is_empty()
+    }
+}
+
+fn fingerprint(v: &impl serde::Serialize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(v).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+/// パネルの答えに効く物だけの指紋（置き場所・大きさ・ページ・見出し・番号は効かない）。
+fn panel_key(p: &Panel) -> u64 {
+    let q = Panel { id: 0, title: String::new(), at: None, page: 0, size: p.view.default_size(), ..p.clone() };
+    fingerprint(&q)
+}
+
+/// 互いに関係ない仕事を、コアの数だけの糸で分けて行う（並びは保つ）。
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
+    if n <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|sc| {
+        let hands: Vec<_> = (0..n)
+            .map(|_| {
+                sc.spawn(|| {
+                    let mut mine = vec![];
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(it) = items.get(i) else { break };
+                        mine.push((i, f(it)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        hands.into_iter().flat_map(|h| h.join().expect("数える糸が止まりました")).collect()
+    });
+    done.sort_unstable_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
 /// ボードを数える。
 pub fn eval(t: &Table, b: &Board) -> BoardOut {
+    eval_with(t, b, &Memo::default()).0
+}
+
+/// ボードを数える（前の答えを使い、変わったパネルだけ数え、数えるパネルは同時に数える）。
+/// 返す Memo を次に渡す。
+pub fn eval_with(t: &Table, b: &Board, memo: &Memo) -> (BoardOut, Memo) {
+    let ctx = fingerprint(&(&b.time_column, &b.period, &b.slicers));
+    let same = memo.ctx == Some(ctx);
+    let mut out = if same { memo.head.clone() } else { head(t, b) };
+    let shown: Vec<(&Panel, u64)> = b.on_page(b.page).map(|p| (p, panel_key(p))).collect();
+    let missing: Vec<&Panel> = {
+        let mut seen = std::collections::HashSet::new();
+        shown.iter().filter(|(_, k)| !(same && memo.panels.contains_key(k)) && seen.insert(*k)).map(|(p, _)| *p).collect()
+    };
+    let mut panels: std::collections::HashMap<u64, Out> = if same {
+        // ボードにまだあるパネルの答えは取っておく（ページを戻ったとき・組み直しを戻したとき）
+        let live: std::collections::HashSet<u64> = b.panels.iter().map(panel_key).collect();
+        memo.panels.iter().filter(|(k, _)| live.contains(k)).map(|(k, o)| (*k, o.clone())).collect()
+    } else {
+        Default::default()
+    };
+    let mut rows = if same { memo.rows.clone() } else { Picked::default() };
+    if !missing.is_empty() || !same {
+        let fresh = count(t, b, &mut out, &missing, &mut rows);
+        panels.extend(missing.iter().map(|p| panel_key(p)).zip(fresh));
+    }
+    let head = BoardOut { panels: vec![], ..out.clone() };
+    out.panels =
+        shown.iter().map(|(p, k)| (p.id, panels.get(k).cloned().unwrap_or_else(|| Out::Problem("数えられませんでした".into())))).collect();
+    (out, Memo { ctx: Some(ctx), head, panels, rows })
+}
+
+/// ボード全体の答えのうち、パネル以外（行の数は `count` で入れる）。
+fn head(t: &Table, b: &Board) -> BoardOut {
     let mut out = BoardOut { total: t.rows, ..Default::default() };
     // 日時の列が無くなっていたら（ファイルの列が変わった）、期間を使わずに知らせる
     let time_ok = b.time_column.as_deref().is_none_or(|c| t.col(c).is_some_and(|c| c.kind() == Kind::Time));
@@ -257,53 +370,56 @@ pub fn eval(t: &Table, b: &Board) -> BoardOut {
     }
     out.latest = if time_ok { b.time_column.as_deref().and_then(|c| query::time_span(t, None, c)).map(|(_, z)| z) } else { None };
     out.range = if time_ok { b.period.range(out.latest) } else { None };
-    // スライサーのうち、列が無い物は外して知らせる
-    let mut slicers = vec![];
     for f in &b.slicers {
-        if t.col(&f.column).is_some() {
-            slicers.push(f.clone());
-        } else {
+        if t.col(&f.column).is_none() {
             out.problems.push(format!("絞り込み「{}」の列が表にないので、使っていません", f.label()));
         }
     }
-    let mut cur = slicers.clone();
-    cur.extend(period_filter(b, out.range));
-    let base = query::select(t, &cur).unwrap_or_default();
-    let prev_rows = if time_ok {
-        b.period.previous(out.latest).map(|pr| {
-            let mut f = slicers.clone();
-            f.extend(period_filter(b, Some(pr)));
-            query::select(t, &f).unwrap_or_default()
-        })
-    } else {
-        None
-    };
-    out.rows = base.len();
-    // 項目で分けるパネルは、自分の項目の列の絞り込みを外して数える（押した項目のほかも見え、続けて押せる。押した物は画面が琥珀で示す）
-    let mut own: std::collections::HashMap<Vec<&str>, Vec<u32>> = std::collections::HashMap::new();
-    for cols in b.on_page(b.page).map(own_columns) {
-        if !own.contains_key(&cols) && slicers.iter().any(|f| cols.contains(&f.column.as_str())) {
-            let mut f: Vec<Filter> = slicers.iter().filter(|f| !cols.contains(&f.column.as_str())).cloned().collect();
-            f.extend(period_filter(b, out.range));
-            own.insert(cols, query::select(t, &f).unwrap_or_default());
-        }
-    }
-    // 数えるのは見ているページのパネルだけ（ページを増やしても遅くならない）
-    out.panels = b
-        .on_page(b.page)
-        .map(|p| {
-            let rows = own.get(&own_columns(p)).unwrap_or(&base);
-            let cx = Ctx { prev: prev_rows.as_deref(), range: out.range, latest: out.latest };
-            (p.id, panel_out(t, b, p, rows, &cx))
-        })
-        .collect();
     out
+}
+
+/// 絞った行を作り（rows に無い物だけ）、渡したパネルを同時に数える（答えは渡した順）。out の行の数も入れる。
+fn count(t: &Table, b: &Board, out: &mut BoardOut, panels: &[&Panel], rows: &mut Picked) -> Vec<Out> {
+    // スライサーのうち、列が無い物は外す（知らせは head で）
+    let slicers: Vec<Filter> = b.slicers.iter().filter(|f| t.col(&f.column).is_some()).cloned().collect();
+    let with_period = |f: &[&Filter], range: Option<(i64, i64)>| -> Vec<u32> {
+        let mut f: Vec<Filter> = f.iter().map(|f| (*f).clone()).collect();
+        f.extend(period_filter(b, range));
+        query::select(t, &f).unwrap_or_default()
+    };
+    // 項目で分けるパネルは、自分の項目の列の絞り込みを外して数える（押した項目のほかも見え、続けて押せる。押した物は画面が琥珀で示す）
+    let mut owns: Vec<Vec<&str>> =
+        panels.iter().map(|p| own_columns(p)).filter(|c| slicers.iter().any(|f| c.contains(&f.column.as_str()))).collect();
+    owns.sort();
+    owns.dedup();
+    // 前の期間（日時の列が無い・使えないときは、最新の時刻が無いので無い）
+    let prev = b.period.previous(out.latest);
+    let own_key = |c: &[&str]| Sel::Own(c.iter().map(|s| s.to_string()).collect());
+    // 絞る仕事のうち、まだ無い物だけを同時に
+    let mut want = vec![Sel::Base];
+    want.extend(prev.map(|_| Sel::Prev));
+    want.extend(owns.iter().map(|c| own_key(c)));
+    want.retain(|k| !rows.contains_key(k));
+    let all: Vec<&Filter> = slicers.iter().collect();
+    let fresh = par_map(&want, |k| match k {
+        Sel::Base => with_period(&all, out.range),
+        Sel::Prev => with_period(&all, prev),
+        Sel::Own(cols) => with_period(&slicers.iter().filter(|f| !cols.contains(&f.column)).collect::<Vec<_>>(), out.range),
+    });
+    rows.extend(want.into_iter().zip(fresh.into_iter().map(std::sync::Arc::new)));
+    let base = rows[&Sel::Base].as_slice();
+    out.rows = base.len();
+    let cx = Ctx { prev: prev.and(rows.get(&Sel::Prev)).map(|r| r.as_slice()), range: out.range, latest: out.latest };
+    let mine: Vec<Option<&[u32]>> = panels.iter().map(|p| rows.get(&own_key(&own_columns(p))).map(|r| r.as_slice())).collect();
+    let items: Vec<(&Panel, &[u32])> = panels.iter().zip(mine).map(|(p, r)| (*p, r.unwrap_or(base))).collect();
+    par_map(&items, |(p, r)| panel_out(t, b, p, r, &cx))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board::{Period, SourceRef};
+    use crate::layout::Rect;
     use crate::query::Agg;
     use crate::time::parse;
 
@@ -449,6 +565,39 @@ mod tests {
     }
 
     /// 数えるのは見ているページのパネルだけ（ページを増やしても遅くならない）。
+    #[test]
+    fn a_memo_counts_only_the_panels_that_changed() {
+        let t = crate::sample::table(3000, parse("2026-10-02 12:00").unwrap());
+        let mut b = board(&t);
+        b.settle();
+        let (first, memo) = eval_with(&t, &b, &Memo::default());
+        assert_eq!(first, eval(&t, &b), "覚えが空なら、いつもと同じ答え");
+        let n = memo.len();
+        // 動かしただけ・見出しを変えただけでは、答えは同じ（覚えから出す）
+        let id = b.panels[0].id;
+        b.place(id, Rect { x: 0, y: 40, w: 8, h: 8 });
+        b.panels[0].title = "見出し".into();
+        let (moved, memo) = eval_with(&t, &b, &memo);
+        assert_eq!(moved, eval(&t, &b));
+        assert_eq!(memo.len(), n);
+        // 1 つ組み直すと、その答えだけ変わり、ほかは同じ
+        let bar = b.panels.iter().position(|p| p.view == View::Bar).unwrap();
+        b.panels[bar].top = 3;
+        let (changed, memo) = eval_with(&t, &b, &memo);
+        assert_eq!(changed, eval(&t, &b));
+        // 絞ると全部を数え直す（覚えは使わない）
+        b.toggle_value("設備", "SL2");
+        let (sliced, memo) = eval_with(&t, &b, &memo);
+        assert_eq!(sliced, eval(&t, &b));
+        assert!(sliced.rows < changed.rows);
+        // 絞ったまま組み直すと、絞った行（自分の列を外した物も）を使い回して、同じ答え
+        for p in b.panels.iter_mut().filter(|p| p.view == View::Bar) {
+            p.top = 4;
+        }
+        let (again, _) = eval_with(&t, &b, &memo);
+        assert_eq!(again, eval(&t, &b));
+    }
+
     #[test]
     fn only_the_shown_page_is_counted() {
         let t = crate::sample::table(1000, parse("2026-10-02 12:00").unwrap());
