@@ -4,6 +4,8 @@
 //! - 目盛りは 0 から（棒の長さで比べるので、途中から始めない）。区切りは切りの良い数（1・2・2.5・5 × 10ⁿ）。
 //! - 日付の字は多くて 8 つ（重ならない）。どの棒も、指を乗せれば日付と値が出る。
 //! - 色は主の色 1 つ（同じ数え方の棒を色で分けない）。
+//! - 最後の区切りがまだ途中（最新の日の朝まで など）なら、その棒・線は淡く描く。途中の小さな値を「落ちた」と読ませない
+//!   （目は濃さの違いを先に拾う。淡い = まだ決まっていない、と言葉でも控えに添える）。
 
 use crate::theme::{alpha, c, fs, mono_font, pal, u};
 use crate::widgets::tip;
@@ -26,6 +28,8 @@ pub struct Points {
     pub ratio: bool,
     /// 指を乗せたときの値の後ろの言葉（「件」など）
     pub unit: String,
+    /// 最後の区切りが途中なら、データがどこまでか（「12/18 03:53」）
+    pub through: Option<String>,
 }
 
 /// 目盛り（0〜上端・区切り）。
@@ -51,15 +55,16 @@ pub fn trend(id: SharedString, p: Points, line: bool) -> AnyElement {
     }
     let (top, tick) = ticks(&p.values, p.ratio);
     let vals = p.values.clone();
+    let partial = p.through.is_some();
     let fracs = tick_frac(top, &tick);
     let plot = canvas(
         |_, _, _| {},
         move |b, _, window, _| {
             grid_lines(b, &fracs, window);
             if line {
-                paint_line(b, &vals, top, window);
+                paint_line(b, &vals, top, partial, window);
             } else {
-                paint_columns(b, &vals, top, window);
+                paint_columns(b, &vals, top, partial, window);
             }
         },
     )
@@ -69,7 +74,10 @@ pub fn trend(id: SharedString, p: Points, line: bool) -> AnyElement {
     .size_full();
     // 指を乗せる所（棒ごと）
     let hover = div().absolute().top_0().left_0().size_full().flex().children((0..n).map(|i| {
-        let t = format!("{}　{}{}", p.labels[i], value_text(Some(p.values[i]), p.ratio), if p.ratio { "" } else { p.unit.as_str() });
+        let mut t = format!("{}　{}{}", p.labels[i], value_text(Some(p.values[i]), p.ratio), if p.ratio { "" } else { p.unit.as_str() });
+        if let (true, Some(th)) = (i + 1 == n, &p.through) {
+            t.push_str(&format!("\n{th} までのデータ（この区切りはまだ途中）"));
+        }
         div().id((id.clone(), i)).flex_1().h_full().hover(|s| s.bg(alpha(pal::ACC, 0.06))).tooltip(tip(t))
     }));
     let y_axis = div().relative().w(u(AXIS_W)).h_full().flex_none().children(tick.iter().map(|&v| {
@@ -118,7 +126,12 @@ fn grid_lines(b: Bounds<Pixels>, fracs: &[f32], window: &mut Window) {
     }
 }
 
-fn paint_columns(b: Bounds<Pixels>, vals: &[f64], top: f64, window: &mut Window) {
+/// 途中の区切り（最後）か。
+fn is_partial(i: usize, n: usize, partial: bool) -> bool {
+    partial && i + 1 == n
+}
+
+fn paint_columns(b: Bounds<Pixels>, vals: &[f64], top: f64, partial: bool, window: &mut Window) {
     let n = vals.len() as f32;
     let slot = f32::from(b.size.width) / n;
     let w = (slot * 0.68).clamp(1.0, 48.0);
@@ -130,16 +143,14 @@ fn paint_columns(b: Bounds<Pixels>, vals: &[f64], top: f64, window: &mut Window)
         let x = b.origin.x + px(slot * i as f32 + (slot - w) / 2.0);
         let y = b.origin.y + b.size.height - px(h);
         let r = px((w / 6.0).min(3.0));
-        window.paint_quad(gpui::fill(Bounds::new(point(x, y), gpui::size(px(w), px(h))), c(pal::DATA)).corner_radii(gpui::Corners {
-            top_left: r,
-            top_right: r,
-            bottom_left: px(0.),
-            bottom_right: px(0.),
-        }));
+        let soft = is_partial(i, vals.len(), partial);
+        let quad = gpui::fill(Bounds::new(point(x, y), gpui::size(px(w), px(h))), c(if soft { pal::DATA_SOFT } else { pal::DATA }))
+            .corner_radii(gpui::Corners { top_left: r, top_right: r, bottom_left: px(0.), bottom_right: px(0.) });
+        window.paint_quad(if soft { quad.border_widths(px(1.)).border_color(c(pal::DATA)) } else { quad });
     }
 }
 
-fn paint_line(b: Bounds<Pixels>, vals: &[f64], top: f64, window: &mut Window) {
+fn paint_line(b: Bounds<Pixels>, vals: &[f64], top: f64, partial: bool, window: &mut Window) {
     let n = vals.len();
     let fx = |i: usize| (i as f32 + 0.5) / n as f32;
     let fy = |v: f64| (v / top) as f32;
@@ -155,30 +166,44 @@ fn paint_line(b: Bounds<Pixels>, vals: &[f64], top: f64, window: &mut Window) {
         if let Ok(p) = area.build() {
             window.paint_path(p, alpha(pal::DATA, 0.10));
         }
-        let mut s = PathBuilder::stroke(px(2.));
-        for (i, &v) in vals.iter().enumerate() {
-            let q = at(b, fx(i), fy(v));
-            if i == 0 { s.move_to(q) } else { s.line_to(q) }
-        }
-        if let Ok(p) = s.build() {
-            window.paint_path(p, c(pal::DATA));
+        // 決まった所までは濃く、途中の区切りへ向かう最後の 1 本は淡く
+        let solid = if partial { n - 1 } else { n };
+        stroke(&(0..solid).map(|i| at(b, fx(i), fy(vals[i]))).collect::<Vec<_>>(), px(2.), c(pal::DATA), window);
+        if partial {
+            stroke(&[at(b, fx(n - 2), fy(vals[n - 2])), at(b, fx(n - 1), fy(vals[n - 1]))], px(2.), alpha(pal::DATA, 0.35), window);
         }
     }
     if n <= 40 {
         for (i, &v) in vals.iter().enumerate() {
             let q = at(b, fx(i), fy(v));
+            let ink = if is_partial(i, n, partial) { alpha(pal::DATA, 0.45) } else { c(pal::DATA) };
             window.paint_quad(
                 gpui::fill(Bounds::new(point(q.x - px(3.), q.y - px(3.)), gpui::size(px(6.), px(6.))), c(pal::PANE))
                     .corner_radii(px(3.))
                     .border_widths(px(2.))
-                    .border_color(c(pal::DATA)),
+                    .border_color(ink),
             );
         }
     }
 }
 
-/// 小さな推移（数字のパネルの下。最後の点に印）。
-pub fn spark(values: Vec<f64>) -> impl IntoElement {
+/// 点をつなぐ線。
+fn stroke(pts: &[gpui::Point<Pixels>], width: Pixels, color: gpui::Hsla, window: &mut Window) {
+    if pts.len() < 2 {
+        return;
+    }
+    let mut s = PathBuilder::stroke(width);
+    s.move_to(pts[0]);
+    for &q in &pts[1..] {
+        s.line_to(q);
+    }
+    if let Ok(p) = s.build() {
+        window.paint_path(p, color);
+    }
+}
+
+/// 小さな推移（数字の横。最後の点に印）。最後の点が途中までなら、そこへの線と印を淡く・中を白くする。
+pub fn spark(values: Vec<f64>, partial: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |b, _, window, _| {
@@ -189,17 +214,19 @@ pub fn spark(values: Vec<f64>) -> impl IntoElement {
             let (lo, hi) = values.iter().fold((f64::MAX, f64::MIN), |(a, z), &v| (a.min(v), z.max(v)));
             let span = if hi > lo { hi - lo } else { 1.0 };
             let pt = |i: usize, v: f64| at(b, i as f32 / (n - 1) as f32, 0.1 + 0.8 * ((v - lo) / span) as f32);
-            let mut s = PathBuilder::stroke(px(1.5));
-            for (i, &v) in values.iter().enumerate() {
-                if i == 0 { s.move_to(pt(i, v)) } else { s.line_to(pt(i, v)) }
-            }
-            if let Ok(p) = s.build() {
-                window.paint_path(p, alpha(pal::DATA, 0.85));
+            let partial = partial && n > 2;
+            let solid = if partial { n - 1 } else { n };
+            stroke(&(0..solid).map(|i| pt(i, values[i])).collect::<Vec<_>>(), px(1.5), alpha(pal::DATA, 0.85), window);
+            if partial {
+                stroke(&[pt(n - 2, values[n - 2]), pt(n - 1, values[n - 1])], px(1.5), alpha(pal::DATA, 0.3), window);
             }
             let q = pt(n - 1, values[n - 1]);
-            window.paint_quad(
-                gpui::fill(Bounds::new(point(q.x - px(3.), q.y - px(3.)), gpui::size(px(6.), px(6.))), c(pal::DATA)).corner_radii(px(3.)),
-            );
+            let dot = gpui::fill(
+                Bounds::new(point(q.x - px(3.), q.y - px(3.)), gpui::size(px(6.), px(6.))),
+                c(if partial { pal::PANE } else { pal::DATA }),
+            )
+            .corner_radii(px(3.));
+            window.paint_quad(if partial { dot.border_widths(px(1.5)).border_color(alpha(pal::DATA, 0.5)) } else { dot });
         },
     )
     .size_full()

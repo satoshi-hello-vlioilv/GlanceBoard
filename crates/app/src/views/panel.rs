@@ -30,13 +30,33 @@ fn unit(p: &Panel) -> &'static str {
     if p.measure.agg == gb_core::query::Agg::Count { " 件" } else { "" }
 }
 
-/// パネルの控えの言葉（何で数えたか）。
-fn subtitle(p: &Panel, b: &Board) -> String {
+/// パネルの控えの言葉（何で数えたか）。見えている物と合う言葉にする（数えた答えがあれば、それに合わせる）。
+fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
+    let series = match out {
+        Some(Out::Series { series, .. }) => Some(series),
+        _ => None,
+    };
     let mut parts = vec![];
     match p.view {
         View::Kpi => parts.push(b.period.label()),
-        View::Bar => parts.push(format!("多い順 {} 件", p.top)),
-        View::Column | View::Line => parts.push(p.bucket.map(|k| k.label().to_string()).unwrap_or_else(|| "区切りは自動".into())),
+        View::Bar => parts.push(match series {
+            Some(s) => match s.rest {
+                Some((n, _)) => format!("多い順 · 上位 {} / 全 {} 種類", s.keys.len(), s.keys.len() + n),
+                None => format!("多い順 · 全 {} 種類", s.keys.len()),
+            },
+            None => format!("多い順 {} 件", p.top),
+        }),
+        View::Column | View::Line => {
+            let bucket = series.and_then(|s| s.bucket).or(p.bucket);
+            parts.push(match (bucket, p.bucket) {
+                (Some(k), Some(_)) => k.label().to_string(),
+                (Some(k), None) => format!("{}（自動）", k.label()),
+                (None, _) => "区切りは自動".into(),
+            });
+            if let Some(t) = series.and_then(|s| s.through) {
+                parts.push(format!("最後は {} まで", gb_core::time::short(t, t)));
+            }
+        }
         View::Table => parts.push("新しい順".into()),
     }
     if !p.filters.is_empty() {
@@ -80,7 +100,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(subtitle(p, b)),
+                        .child(subtitle(p, b, out)),
                 ),
         )
         .child(
@@ -109,9 +129,10 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
             _ => {
                 let labels = series.keys.iter().map(|k| k.text(series.bucket)).collect();
                 let values = series.values.iter().map(|v| v.unwrap_or(0.0)).collect();
+                let through = series.through.map(|t| gb_core::time::short(t, t));
                 charts::trend(
                     SharedString::from(format!("trend-{id}")),
-                    Points { labels, values, ratio: *ratio, unit: unit(p).trim().to_string() },
+                    Points { labels, values, ratio: *ratio, unit: unit(p).trim().to_string(), through },
                     p.view == View::Line,
                 )
             }
@@ -173,44 +194,69 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board) -> impl IntoElement + use<> {
         _ => None,
     };
     let exact = k.value.filter(|v| v.abs() >= 10_000.0 && !k.ratio).map(gb_core::fmt::number);
+    // 比べの言葉は幅いっぱいの 1 行に置く（小さな推移は数字の横）。比べの元（前の期間とその値）が … で切れないように
+    let delta_tip = delta.clone().map(|d| {
+        if k.spark_partial && k.prev.is_some() {
+            format!("{d}\n最新の日はまだ途中なので、前の期間も同じ時点までで比べています")
+        } else {
+            d
+        }
+    });
     div()
         .flex()
         .flex_col()
         .size_full()
         .child(
             div()
-                .id(("kpi", p.id))
                 .flex()
-                .items_baseline()
-                .gap(u(4.))
-                .text_size(u(fs::KPI))
-                .font_weight(FontWeight::BOLD)
-                .text_color(c(pal::TXT))
-                .line_height(relative(1.1))
-                .child(value_text(k.value, k.ratio))
-                .child(div().text_size(u(fs::MD)).font_weight(FontWeight::NORMAL).text_color(c(pal::SUB)).child(unit(p).trim().to_string()))
-                .when_some(exact, |d, e| d.tooltip(tip(format!("{e}{}", unit(p))))),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .items_end()
+                .items_center()
                 .gap(u(12.))
                 .child(
                     div()
+                        .id(("kpi", p.id))
+                        .flex()
                         .flex_1()
                         .min_w_0()
-                        .text_size(u(fs::XS))
-                        .text_color(c(pal::SUB))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(delta.unwrap_or_default()),
+                        .items_baseline()
+                        .gap(u(4.))
+                        .text_size(u(fs::KPI))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c(pal::TXT))
+                        .line_height(relative(1.1))
+                        .child(value_text(k.value, k.ratio))
+                        .child(
+                            div()
+                                .text_size(u(fs::MD))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(c(pal::SUB))
+                                .child(unit(p).trim().to_string()),
+                        )
+                        .when_some(exact, |d, e| d.tooltip(tip(format!("{e}{}", unit(p))))),
                 )
-                .child(div().w(u(96.)).h(u(30.)).flex_none().child(charts::spark(k.spark.clone()))),
+                .child(div().w(u(96.)).h(u(30.)).flex_none().child(charts::spark(k.spark.clone(), k.spark_partial))),
         )
+        .child(
+            div()
+                .id(("delta", p.id))
+                .mt_auto()
+                .text_size(u(fs::XS))
+                .text_color(c(pal::SUB))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(delta.unwrap_or_default())
+                .when_some(delta_tip, |d, t| d.tooltip(tip(t))),
+        )
+}
+
+/// 項目の名前の欄の幅の上限（これより長い名前は … で切り、指を乗せれば全部出る）。
+const LABEL_MAX: f32 = 168.0;
+
+/// 項目の名前の欄の幅（いちばん長い名前に合わせる）。
+/// 欄を広さの割合で決めると、広いパネルで名前と棒が離れ、どの名前の棒か目で追いにくい（近接の要因）。
+fn label_width(labels: &[String]) -> f32 {
+    let em = labels.iter().map(|l| l.chars().map(|ch| if ch.is_ascii() { 0.62 } else { 1.0 }).sum::<f32>()).fold(0.0, f32::max);
+    (em * fs::SM + 6.0).clamp(28.0, LABEL_MAX)
 }
 
 /// 項目ごとの横棒（押すと、その値でボードを絞る）。
@@ -221,6 +267,11 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board) -> AnyElement {
     let group = p.group.clone().unwrap_or_default();
     let max = s.values.iter().flatten().cloned().fold(0.0f64, f64::max).max(s.rest.and_then(|r| r.1).unwrap_or(0.0)).max(1e-9);
     let sliced = b.slices(&group);
+    let mut names: Vec<String> = s.keys.iter().map(|k| k.text(None)).collect();
+    if let Some((n, _)) = s.rest {
+        names.push(format!("ほか {n} 件"));
+    }
+    let label_w = label_width(&names);
     let row = |label: String, v: Option<f64>, picked: bool, faded: bool| {
         let frac = (v.unwrap_or(0.0) / max).clamp(0.0, 1.0) as f32;
         let bar = if picked {
@@ -239,7 +290,8 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board) -> AnyElement {
             .rounded(u(4.))
             .child(
                 div()
-                    .w(relative(0.3))
+                    .w(u(label_w))
+                    .max_w(relative(0.4))
                     .flex_none()
                     .text_size(u(fs::SM))
                     .text_color(if faded { c(pal::FAINT) } else { c(pal::TXT) })
@@ -341,3 +393,61 @@ fn table(id: u64, r: &Rows) -> impl IntoElement + use<> {
 /// パネルの中身の大きさ（升 1 段の高さ）。
 pub const ROW_H: f32 = 132.0;
 pub const GAP: f32 = 14.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gb_core::board::{Period, SourceRef};
+    use gb_core::time::parse;
+
+    fn board_and_out(top: usize) -> (Board, gb_core::eval::BoardOut) {
+        let t = gb_core::sample::table(3000, parse("2026-10-02 12:00").unwrap());
+        let mut b = gb_core::suggest::auto_board(
+            &SourceRef { path: "見本.sqlite3".into(), table: t.name.clone() },
+            &t,
+            &gb_core::profile::profile(&t),
+        );
+        b.period = Period::Last { days: 30 };
+        for p in b.panels.iter_mut().filter(|p| p.view == View::Bar) {
+            p.top = top;
+        }
+        let o = gb_core::eval::eval(&t, &b);
+        (b, o)
+    }
+
+    fn sub_of(b: &Board, o: &gb_core::eval::BoardOut, pick: impl Fn(&Panel) -> bool) -> String {
+        let p = b.panels.iter().find(|p| pick(p)).unwrap();
+        subtitle(p, b, o.panels.iter().find(|(id, _)| *id == p.id).map(|(_, o)| o))
+    }
+
+    /// 控えの言葉は、見えている物と合う（8 種類しかないのに「10 件」と書かない）。
+    #[test]
+    fn bar_subtitle_says_how_many_are_shown() {
+        let (b, o) = board_and_out(10);
+        let s = sub_of(&b, &o, |p| p.group.as_deref() == Some("設備"));
+        assert!(s.contains("全 8 種類"), "{s}");
+        let (b, o) = board_and_out(5);
+        let s = sub_of(&b, &o, |p| p.group.as_deref() == Some("設備"));
+        assert!(s.contains("上位 5") && s.contains("全 8 種類"), "{s}");
+    }
+
+    /// 推移の控えは、実際の区切り（日ごと など）と、最後の区切りが途中ならその時刻を言う。
+    #[test]
+    fn trend_subtitle_names_the_bucket_and_the_partial_end() {
+        let (b, o) = board_and_out(10);
+        let s = sub_of(&b, &o, |p| p.view == View::Column);
+        assert!(s.contains("日ごと"), "{s}");
+        assert!(s.contains("10/2") && s.contains("まで"), "{s}");
+    }
+
+    /// 項目の名前の欄は名前の長さに合わせる（名前と棒が離れない。近いもの同士がまとまって見える）。
+    #[test]
+    fn label_column_fits_the_names() {
+        let short: Vec<String> = ["CR1", "SL2", "ANF2"].map(String::from).into();
+        let long: Vec<String> = ["スリット", "テンションレベラー"].map(String::from).into();
+        let (ws, wl) = (label_width(&short), label_width(&long));
+        assert!(ws <= 56.0, "短い名前の欄 {ws}px");
+        assert!((9.0 * fs::SM..=LABEL_MAX).contains(&wl), "長い名前の欄 {wl}px");
+        assert_eq!(label_width(&["とても長い名前がずっと続いていくような項目の名前".to_string()]), LABEL_MAX);
+    }
+}

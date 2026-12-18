@@ -18,6 +18,8 @@ pub struct Kpi {
     pub spark: Vec<f64>,
     /// 割合として見せる（はい/いいえの列の平均）
     pub ratio: bool,
+    /// 小さな推移の最後の点が途中まで（最新の日などがまだ途中）
+    pub spark_partial: bool,
 }
 
 /// 明細の答え。
@@ -79,7 +81,21 @@ pub fn cell(t: &Table, col: usize, r: usize) -> String {
     }
 }
 
-fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], prev: Option<&[u32]>, range: Option<(i64, i64)>) -> Out {
+/// 最後の区切りが途中までなら、データの最新の時刻（Series::through）。
+/// 最新の時刻がその区切りの頭ちょうど（日付だけの列など）なら、途中とはみなさない。
+fn through(s: &Series, latest: Option<i64>) -> Option<i64> {
+    let (bk, Some(query::Key::Time(last)), Some(l)) = (s.bucket?, s.keys.last(), latest) else { return None };
+    (bk.floor(l) == *last && l > *last && l + 1 < bk.next(*last)).then_some(l)
+}
+
+struct Ctx<'a> {
+    prev: Option<&'a [u32]>,
+    range: Option<(i64, i64)>,
+    latest: Option<i64>,
+}
+
+fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], cx: &Ctx) -> Out {
+    let (prev, range) = (cx.prev, cx.range);
     let rows = match query::narrow(t, base, &p.filters) {
         Ok(r) => r,
         Err(e) => return Out::Problem(e),
@@ -94,16 +110,17 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], prev: Option<&[u32]>
                     Some(pr) => query::measure(t, &query::narrow(t, pr, &p.filters)?, &p.measure)?,
                     None => None,
                 };
-                let spark = match time {
+                let (spark, spark_partial) = match time {
                     Some(tc) => {
                         let span =
                             range.map(|(a, b)| b - a).or_else(|| query::time_span(t, Some(&rows), tc).map(|(a, b)| b - a)).unwrap_or(0);
-                        let bucket = spark_bucket(span);
-                        query::by_time(t, &rows, tc, &p.measure, Some(bucket))?.values.into_iter().map(|v| v.unwrap_or(0.0)).collect()
+                        let s = query::by_time(t, &rows, tc, &p.measure, Some(spark_bucket(span)))?;
+                        let partial = through(&s, cx.latest).is_some();
+                        (s.values.into_iter().map(|v| v.unwrap_or(0.0)).collect(), partial)
                     }
-                    None => vec![],
+                    None => (vec![], false),
                 };
-                Out::Kpi(Kpi { value, prev, spark, ratio })
+                Out::Kpi(Kpi { value, prev, spark, ratio, spark_partial })
             }
             View::Bar => {
                 let g = p.group.as_deref().ok_or("項目の列を選んでください（組む窓の「項目」）")?;
@@ -112,10 +129,12 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], prev: Option<&[u32]>
             View::Column | View::Line => {
                 let tc = time.ok_or("このボードに日時の列がありません（ボードの設定で日時の列を選ぶと、推移を描けます）")?;
                 let mut s = query::by_time(t, &rows, tc, &p.measure, p.bucket)?;
-                // 期間を決めているときは、期間の頭から終わりまでを描く（端の空いた区切りも 0 で見せる）
+                // 期間を決めているときは、期間の頭から描く（端の空いた区切りも 0 で見せる）。
+                // 終わりはデータの最新の時刻を含む区切りまで（まだ来ていない区切りを 0 と描かない）
                 if let (Some((a, z)), Some(bk), true) = (range, s.bucket, p.measure.agg.additive()) {
-                    s = pad(s, bk, a, z);
+                    s = pad(s, bk, a, cx.latest.map_or(z, |l| z.min(l + 1)));
                 }
+                s.through = through(&s, cx.latest);
                 Out::Series { series: s, ratio }
             }
             View::Table => {
@@ -212,7 +231,8 @@ pub fn eval(t: &Table, b: &Board) -> BoardOut {
         .iter()
         .map(|p| {
             let rows = p.group.as_deref().filter(|_| p.view == View::Bar).and_then(|g| own.get(g)).unwrap_or(&base);
-            (p.id, panel_out(t, b, p, rows, prev_rows.as_deref(), out.range))
+            let cx = Ctx { prev: prev_rows.as_deref(), range: out.range, latest: out.latest };
+            (p.id, panel_out(t, b, p, rows, &cx))
         })
         .collect();
     out
@@ -251,6 +271,9 @@ mod tests {
         let col = b.panels.iter().find(|p| p.view == View::Column).unwrap();
         let Some((_, Out::Series { series, .. })) = o.panels.iter().find(|(id, _)| *id == col.id) else { panic!() };
         assert_eq!(series.keys.len(), 30);
+        // 最新の日（10/02）は 12:00 までなので、途中と分かる
+        assert_eq!(series.through, o.latest);
+        assert!(k.spark_partial);
     }
 
     #[test]
@@ -274,6 +297,30 @@ mod tests {
         let o3 = eval(&t, &b);
         assert!(matches!(&o3.panels[0].1, Out::Problem(s) if s.contains("設備")));
         assert!(!matches!(&o3.panels[1].1, Out::Problem(_)));
+    }
+
+    /// 推移は、データの最新の時刻を含む区切りで終える。その先の、まだ来ていない区切りを 0 として描かない
+    /// （0 へ落ちる線は「止まった」と読まれる）。
+    #[test]
+    fn trends_end_at_the_latest_data() {
+        let t = crate::sample::table(3000, parse("2026-10-02 12:00").unwrap());
+        for days in [1, 7, 30] {
+            let mut b = board(&t);
+            b.period = Period::Last { days };
+            let o = eval(&t, &b);
+            let latest = o.latest.unwrap();
+            for p in b.panels.iter().filter(|p| matches!(p.view, View::Column | View::Line)) {
+                let Some((_, Out::Series { series, .. })) = o.panels.iter().find(|(id, _)| *id == p.id) else { panic!() };
+                let Some(crate::query::Key::Time(last)) = series.keys.last() else { panic!() };
+                let bk = series.bucket.unwrap();
+                assert!(
+                    *last <= latest && latest < bk.next(*last),
+                    "直近 {days} 日: 最後の区切り {} が最新 {} を含まない",
+                    crate::time::format(*last),
+                    crate::time::format(latest)
+                );
+            }
+        }
     }
 
     #[test]
