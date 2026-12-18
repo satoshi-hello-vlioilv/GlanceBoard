@@ -227,8 +227,8 @@ pub struct PanelDrag {
     pub title: SharedString,
 }
 
-/// 指について動く札（動かすときは見出し。大きさのときは何も出さず、升の上の影で見せる）。
-pub struct Ghost(Option<SharedString>);
+/// 指について動く札（動かすときは見出し・列の名前。大きさのときは何も出さず、升の上の影で見せる）。
+pub struct Ghost(pub Option<SharedString>);
 
 impl Render for Ghost {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {

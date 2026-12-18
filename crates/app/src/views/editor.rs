@@ -3,8 +3,9 @@
 //! 上から「何で見せるか → 何を数えるか → 何で分けるか → 見出し → 置き場所」の順（決める順に並べ、前の答えで後ろの選べる物が絞られる）。
 //! 選べない物は消さずに灰にして、訳を指を乗せたときに言う（なぜ無いのかを推測させない）。
 
+use super::grid::ColumnDrag;
 use crate::state::{Data, state};
-use crate::theme::{c, fs, pal, u};
+use crate::theme::{alpha, c, fs, pal, u};
 use crate::widgets::{Tone, btn, chip, heading, kind_mark, seg, seg_btn, tip};
 use gb_core::board::{Board, Panel, View};
 use gb_core::layout::{self, COLS, Rect};
@@ -83,7 +84,19 @@ fn pick_column(
                 }),
         );
     }
-    w.children(cols.into_iter().filter(|(_, s)| Some(s.name.as_str()) != skip).map(|(i, s)| {
+    // 左の欄から列を引いてきても入る（選べる列だけ）
+    let cols: Vec<_> = cols.into_iter().filter(|(_, s)| Some(s.name.as_str()) != skip).collect();
+    let allowed: Vec<String> = cols.iter().map(|(_, s)| s.name.clone()).collect();
+    let set_drop = set.clone();
+    w = w
+        .rounded(u(8.))
+        .can_drop(move |v, _, _| v.downcast_ref::<ColumnDrag>().is_some_and(|d| allowed.iter().any(|a| a.as_str() == d.name.as_ref())))
+        .drag_over::<ColumnDrag>(|st, _, _, _| st.bg(alpha(pal::ACC, 0.12)))
+        .on_drop(move |d: &ColumnDrag, _, cx| {
+            let (name, set) = (d.name.to_string(), set_drop.clone());
+            st(cx, Box::new(move |p: &mut Panel| set(p, Some(name))))
+        });
+    w.children(cols.into_iter().map(|(i, s)| {
         let on = current == Some(s.name.as_str());
         let (name, set) = (s.name.clone(), set.clone());
         column_chip((key, i), &s.name, s.kind, on, Some(distinct_note(s, top))).on_click(move |_, _, cx| {

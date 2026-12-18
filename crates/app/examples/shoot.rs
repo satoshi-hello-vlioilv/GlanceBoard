@@ -157,6 +157,36 @@ fn slicer(cx: &mut gpui::App) {
     }
 }
 
+/// 左の欄の列（logical px の所）を押して、to まで引いた途中（離さない）。
+fn drag_from_sidebar(window: &mut gpui::Window, cx: &mut gpui::App, from: (f32, f32), to: (f32, f32)) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at(from.0, from.1),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    for k in 1..=12 {
+        let f = k as f32 / 12.0;
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at(from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+    }
+}
+
+/// 左の欄の「合金」の行（1728×1152 の見本のボード）。
+const ALLOY_ROW: (f32, f32) = (86.0, 494.0);
+
 fn scenes() -> Vec<Scene> {
     vec![
         ("splash", false, None),
@@ -255,6 +285,12 @@ fn scenes() -> Vec<Scene> {
         ("scatter", true, Some(|_, cx| scatter(cx, true))),
         // スライサー（設備の CR1・CR2 を選んだ。散布図などほかのパネルが絞られる）
         ("slicer", true, Some(|_, cx| slicer(cx))),
+        // 列「合金」を、設備ごとの横棒の上へ引いた途中（受け口が、落とした後の言葉で並ぶ）
+        ("colput", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1469.0, 475.0)))),
+        // 列「合金」を、空いた所へ引いた途中（できるパネルの影と名前。ほかのパネルは先に寄る）
+        ("colnew", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (500.0, 816.0)))),
+        // 列「合金」を、絞り込みの帯へ引いた途中
+        ("colfilter", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1210.0, 82.0)))),
         (
             "editor",
             true,

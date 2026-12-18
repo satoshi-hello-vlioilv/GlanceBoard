@@ -4,6 +4,8 @@
 //! - 引いている間は、落とす所を影（青い枠）で見せ、ほかのパネルは落とした後の所へ先に動く（結果を先に見せる）。
 //! - 引いている間は数え直さない（置き場所だけが変わる。数は同じ）。落としたときに 1 度だけ覚えに書く。
 //! - 升の外で離したら、何も変えない（取り消しの手間を作らない）。
+//! - 左の列を引いてきたら: 空いた所の上では、できるパネルの影（名前つき）を見せ、ほかを先に寄せる。
+//!   パネルの上では、そのパネルの受け口（項目・色分け・数える値・横）を、落とした後の言葉で並べる。
 
 use super::panel::{self, PanelDrag};
 use super::{MainView, PAD};
@@ -13,9 +15,10 @@ use crate::theme::{alpha, c, pal, u};
 use crate::widgets::btn;
 use gb_core::board::{Board, Panel};
 use gb_core::eval::BoardOut;
-use gb_core::layout::{COLS, ROW_PX, Rect};
+use gb_core::layout::{self, COLS, ROW_PX, Rect};
+use gb_core::slot;
 use gpui::prelude::*;
-use gpui::{Context, DragMoveEvent, Pixels, Point, div, point, relative};
+use gpui::{Context, DragMoveEvent, Pixels, Point, SharedString, div, point, relative};
 use std::sync::Arc;
 
 /// 引いている最中の物。
@@ -31,6 +34,38 @@ impl Live {
     /// 大きさを変えている（動かしているのではない）。
     pub(super) fn resize(&self) -> bool {
         self.resize
+    }
+}
+
+/// 左の欄から引いている列。
+#[derive(Clone)]
+pub(super) struct ColumnDrag {
+    pub name: SharedString,
+}
+
+/// 列を引いている間の、指の下（パネルの上か、空いた所に作るパネルの置き場所か）。
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    Panel(u64),
+    New(Rect),
+}
+
+/// 列を引いている最中。over は升の外なら無し。
+pub(super) struct ColLive {
+    name: SharedString,
+    over: Option<Over>,
+}
+
+/// 列を落とす所（升の左上からの指の位置）。パネルの上ならそのパネル、空いた所なら指を上の真ん中にした置き場所。
+fn column_target(b: &Board, size: Rect, pos: Point<Pixels>, col: f32, row: f32) -> Over {
+    let (cx, cy) = ((f32::from(pos.x) / col).max(0.) as u8, (f32::from(pos.y) / row).max(0.) as u16);
+    let cell = Rect { x: cx.min(COLS - 1), y: cy, w: 1, h: 1 };
+    match b.panels.iter().zip(b.rects()).find(|(p, r)| p.page == b.page && r.overlaps(&cell)) {
+        Some((p, _)) => Over::Panel(p.id),
+        None => {
+            let x = (cell.x as i32 - size.w as i32 / 2).clamp(0, (COLS - size.w) as i32) as u8;
+            Over::New(Rect { x, y: cell.y, ..size })
+        }
     }
 }
 
@@ -87,6 +122,33 @@ impl MainView {
         cx.notify();
     }
 
+    /// 列を引いている間。指の下が変わったときだけ描き直す。
+    fn column_to(&mut self, e: &DragMoveEvent<ColumnDrag>, cx: &mut Context<Self>) {
+        let name = e.drag(cx).name.clone();
+        let st = state(cx).read(cx);
+        let over = st.board.as_ref().zip(st.data.as_ref()).and_then(|(b, d)| {
+            let s = d.stat(&name)?;
+            let pos = e.event.position - e.bounds.origin;
+            let inside = e.bounds.contains(&e.event.position);
+            let size = slot::for_column(0, s).size;
+            let size = layout::from_legacy(0, 0, size.w, size.h);
+            inside.then(|| column_target(b, size, pos, f32::from(e.bounds.size.width) / COLS as f32, f32::from(u(ROW_PX))))
+        });
+        if self.col_live.as_ref().map(|l| (&l.name, l.over)) != Some((&name, over)) {
+            self.col_live = Some(ColLive { name, over });
+            cx.notify();
+        }
+    }
+
+    /// 列を空いた所へ落とした（パネルの上なら、受け口が先に受けている）。
+    fn drop_column(&mut self, d: &ColumnDrag, cx: &mut Context<Self>) {
+        if let Some(Over::New(at)) = self.col_live.take().and_then(|l| l.over) {
+            let name = d.name.to_string();
+            state(cx).update(cx, |s, cx| s.drop_column(&name, at, cx));
+        }
+        cx.notify();
+    }
+
     pub(super) fn grid(
         &mut self,
         b: &Board,
@@ -97,17 +159,30 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         // 升の外で離した物は捨てる
-        if self.live.is_some() && !cx.has_active_drag() {
+        if !cx.has_active_drag() {
             self.live = None;
+            self.col_live = None;
         }
         let live = self.live.as_ref().map(|l| (l.id, l.resize));
-        let rects = match &self.live {
-            Some(l) => b.preview(l.id, l.target),
-            None => b.rects(),
+        // 列を引いている: 列の性質と、指の下
+        let col = self.col_live.as_ref().and_then(|l| {
+            let s = state(cx).read(cx).data.as_ref()?.stat(&l.name)?.clone();
+            Some((s, l.over))
+        });
+        let mut new_at = None;
+        let rects = match (&self.live, &col) {
+            (Some(l), _) => b.preview(l.id, l.target),
+            (None, Some((s, Some(Over::New(t))))) => {
+                let (all, at) = b.preview_new(slot::for_column(0, s).view, *t);
+                new_at = Some(at);
+                all
+            }
+            _ => b.rects(),
         };
         // 見ているページのパネルだけ（置き場所はページごと）
         let shown: Vec<(&Panel, Rect)> = b.panels.iter().zip(rects).filter(|(p, _)| p.page == b.page).collect();
-        let rows = gb_core::layout::depth(&shown.iter().map(|(_, r)| *r).collect::<Vec<_>>()) + if live.is_some() { 12 } else { 0 };
+        let rows = gb_core::layout::depth(&shown.iter().map(|(_, r)| *r).collect::<Vec<_>>())
+            + if live.is_some() || col.is_some() { 12 } else { 0 };
         let place = |r: &Rect| {
             div()
                 .absolute()
@@ -131,8 +206,33 @@ impl MainView {
                 Some((id, true)) if id == p.id => place(r).child(
                     div().size_full().rounded(u(10.)).border_2().border_color(c(pal::ACC)).child(panel::panel(p, o, b, true, stale, w)),
                 ),
-                _ => place(r).child(panel::panel(p, o, b, editing == Some(p.id), stale, w)),
+                _ => {
+                    let cell = place(r).child(panel::panel(p, o, b, editing == Some(p.id), stale, w));
+                    match &col {
+                        Some((s, over)) => cell.child(drop_slots(p, s, *over == Some(Over::Panel(p.id)))),
+                        None => cell,
+                    }
+                }
             }
+        });
+        // 空いた所に作るパネルの影（名前つき）
+        let ghost = new_at.zip(col.as_ref()).map(|(r, (s, _))| {
+            place(&r).child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(u(12.))
+                    .rounded(u(10.))
+                    .border_2()
+                    .border_dashed()
+                    .border_color(c(pal::ACC))
+                    .bg(alpha(pal::ACC, 0.08))
+                    .text_size(u(fs::MD))
+                    .text_color(c(pal::ACC))
+                    .child(format!("ここに「{}」を作る", slot::for_column(0, s).title())),
+            )
         });
         let canvas = div()
             .id("canvas")
@@ -140,10 +240,13 @@ impl MainView {
             .w_full()
             .h(u(rows as f32 * ROW_PX))
             // 引いている間は、升の目をうっすら見せる（どこに収まるかの手がかり）
-            .when(live.is_some(), |d| d.bg(alpha(pal::ACC, 0.025)))
+            .when(live.is_some() || col.is_some(), |d| d.bg(alpha(pal::ACC, 0.025)))
             .on_drag_move(cx.listener(|me, e: &DragMoveEvent<PanelDrag>, _, cx| me.drag_to(e, cx)))
             .on_drop(cx.listener(|me, d: &PanelDrag, _, cx| me.drop_on_grid(d, cx)))
-            .children(items);
+            .on_drag_move(cx.listener(|me, e: &DragMoveEvent<ColumnDrag>, _, cx| me.column_to(e, cx)))
+            .on_drop(cx.listener(|me, d: &ColumnDrag, _, cx| me.drop_column(d, cx)))
+            .children(items)
+            .children(ghost);
         div()
             .id("grid")
             .flex_1()
@@ -152,6 +255,68 @@ impl MainView {
             .overflow_y_scroll()
             .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(canvas))
     }
+}
+
+/// 列を引いている間の、パネルの受け口。指の下のパネルだけ受け口を並べ（落とした後の言葉で）、
+/// ほかの受けられるパネルは点線の縁で「ここにも入る」と知らせる。
+fn drop_slots(p: &Panel, s: &gb_core::profile::ColumnStat, hovered: bool) -> impl IntoElement + use<> {
+    let slots = slot::slots(p, s);
+    let frame = div().absolute().top_0().left_0().right(u(panel::GAP)).bottom(u(panel::GAP)).rounded(u(10.));
+    if !hovered {
+        return frame.when(!slots.is_empty(), |f| f.border_1().border_dashed().border_color(alpha(pal::ACC, 0.6)));
+    }
+    if slots.is_empty() {
+        return frame.flex().items_center().justify_center().p(u(12.)).bg(c(pal::PANE)).border_2().border_color(c(pal::LINE)).child(
+            div()
+                .text_size(u(fs::SM))
+                .text_color(c(pal::SUB))
+                .text_center()
+                .child(format!("「{}」はこのパネルに入れる所がありません。空いた所へ落とすと、新しいパネルになります", s.name)),
+        );
+    }
+    let id = p.id;
+    let view = p.view;
+    let zones = slots.into_iter().enumerate().map(|(i, put)| {
+        let name = s.name.clone();
+        div()
+            .id(("slot", i))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .px(u(14.))
+            .rounded(u(8.))
+            .border_1()
+            .border_color(alpha(pal::ACC, 0.35))
+            .bg(alpha(pal::ACC, 0.05))
+            .drag_over::<ColumnDrag>(|st, _, _, _| st.bg(alpha(pal::ACC, 0.18)).border_color(c(pal::ACC)))
+            // 落とした後は、升が描き直すときに引いている物を片付ける（引くのが終わっている）
+            .on_drop(move |_: &ColumnDrag, _, cx| {
+                let name = name.clone();
+                state(cx).update(cx, |st, cx| st.put_column(id, put, &name, cx));
+            })
+            .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(put.caption(view)))
+            .child(
+                div()
+                    .text_size(u(fs::MD))
+                    .text_color(c(pal::ACC))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(slot::words(p, put, s)),
+            )
+    });
+    // どのパネルに入れるのかを見失わないよう、見出しを上に残す
+    let head = div()
+        .px(u(6.))
+        .text_size(u(fs::SM))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_ellipsis()
+        .child(format!("「{}」へ", p.title()));
+    frame.flex().flex_col().gap(u(6.)).p(u(8.)).bg(c(pal::PANE)).border_2().border_color(c(pal::ACC)).child(head).children(zones)
 }
 
 /// 空のページの手がかり（何をすればパネルが並ぶか）。
