@@ -2267,7 +2267,7 @@ dependencies = [
 
 [[package]]
 name = "glanceboard"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -2282,11 +2282,12 @@ dependencies = [
 
 [[package]]
 name = "glanceboard-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
  "chrono",
+ "foldhash 0.2.0",
  "parquet",
  "rusqlite",
  "serde",

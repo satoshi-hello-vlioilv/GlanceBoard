@@ -44,6 +44,23 @@ fn open_filter(window: &mut Window, cx: &mut gpui::App, column: Option<&str>) {
     v.update(cx, |me, cx| me.open_picker(column.map(str::to_string), cx));
 }
 
+/// 見本のファイルの、ほかの表（設備マスタ）。
+fn master(cx: &gpui::App) -> gb_core::board::SourceRef {
+    let path = state(cx).read(cx).data.as_ref().expect("データがありません").source.path.clone();
+    gb_core::board::SourceRef { path, table: "設備マスタ".into() }
+}
+
+fn linker(window: &mut Window, cx: &mut gpui::App, pick: bool) {
+    let v = gb_ui::main_view(window, cx).expect("本体がありません");
+    let s = pick.then(|| master(cx));
+    v.update(cx, |me, cx| {
+        me.open_linker(None, cx);
+        if let Some(s) = s {
+            me.pick_table(s, cx);
+        }
+    });
+}
+
 fn scenes() -> Vec<Scene> {
     vec![
         ("splash", false, None),
@@ -94,6 +111,21 @@ fn scenes() -> Vec<Scene> {
         ("picker", true, Some(|window, cx| open_filter(window, cx, Some("直")))),
         // 「＋ 絞る」: 数の列は下限・上限を打つ
         ("range", true, Some(|window, cx| open_filter(window, cx, Some("重量kg")))),
+        // 「＋ つなぐ」: どの表をつなぐか
+        ("linker", true, Some(|window, cx| linker(window, cx, false))),
+        // 「＋ つなぐ」: 設備マスタを選んだ（つなぐ列を当てて、横・縦のどちらが向くかを出す）
+        ("linkhow", true, Some(|window, cx| linker(window, cx, true))),
+        // 設備マスタを 設備 で横につないだ後（左の欄が表ごとに分かれ、足した列でも絞れる）
+        (
+            "linked",
+            true,
+            Some(|_, cx| {
+                let src = master(cx);
+                let t = gb_core::load::load(&src.path, &src.table).expect("設備マスタを読めません");
+                let link = gb_core::combine::Link::Join { source: src, left: "設備".into(), right: "設備".into() };
+                state(cx).update(cx, |s, cx| s.add_link(link, Arc::new(t), cx));
+            }),
+        ),
         (
             "editor",
             true,

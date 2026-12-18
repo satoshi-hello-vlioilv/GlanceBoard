@@ -6,6 +6,7 @@
 pub mod charts;
 pub mod editor;
 mod grid;
+mod link;
 pub mod panel;
 mod picker;
 pub mod splash;
@@ -20,8 +21,8 @@ use gb_core::profile::ColumnStat;
 use gb_core::table::Kind;
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions, Window, actions, div,
-    img, px,
+    App, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions, Pixels, Point,
+    Stateful, Window, actions, anchored, deferred, div, img, point, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use std::sync::Arc;
@@ -109,6 +110,28 @@ fn column_note(s: &ColumnStat) -> String {
     t
 }
 
+/// 浮かぶ窓の札（「＋ 絞る」「＋ つなぐ」で同じ形）。
+fn popover(id: &'static str, width: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(u(width))
+        .max_h(u(560.))
+        .flex()
+        .flex_col()
+        .bg(c(pal::PANE))
+        .border_1()
+        .border_color(c(pal::LINE))
+        .rounded(u(12.))
+        .shadow_lg()
+        .occlude()
+}
+
+/// 押した所のすぐ下に浮かべる（キーで開いたら左上）。押した物と窓が離れないように。
+fn floating(card: impl IntoElement, at: Option<Point<Pixels>>) -> impl IntoElement {
+    let at = at.map(|a| point(a.x - u(24.), a.y + u(16.))).unwrap_or(point(u(PAD), u(56. + 52.)));
+    deferred(anchored().position(at).snap_to_window_with_margin(u(8.)).child(card)).with_priority(1)
+}
+
 fn grouped(n: usize) -> String {
     gb_core::fmt::grouped(n as f64, 0)
 }
@@ -134,6 +157,8 @@ pub struct MainView {
     live: Option<grid::Live>,
     /// 「＋ 絞る」の窓と、その字の欄（探す・下限・上限）
     picker: Option<picker::Picker>,
+    /// 「＋ つなぐ」の窓
+    linker: Option<link::Linker>,
     find: Entity<InputState>,
     lo: Entity<InputState>,
     hi: Entity<InputState>,
@@ -186,6 +211,7 @@ impl MainView {
             focus,
             live: None,
             picker: None,
+            linker: None,
             find,
             lo,
             hi,
@@ -387,8 +413,8 @@ impl MainView {
             .children(problems.into_iter().enumerate().map(|(i, p)| chip(("problem", i), p, Tone::Bad)))
     }
 
-    fn sidebar(&self, d: &Data, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows = d.stats.iter().enumerate().map(|(i, s)| {
+    fn column_row(&self, i: usize, s: &ColumnStat, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        {
             let name = s.name.clone();
             let is_axis = b.time_column.as_deref() == Some(s.name.as_str());
             let add_name = s.name.clone();
@@ -456,7 +482,80 @@ impl MainView {
                             state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
                         })),
                 )
+        }
+    }
+
+    /// つないだ表の札（何をどうつないだか・外す・合わなかった行の知らせ）。
+    fn link_rows(&self, d: &Data, b: &Board) -> impl IntoElement + use<> {
+        let rows = b.links.iter().enumerate().map(|(i, l)| {
+            let note = d.link_notes.get(i).cloned().flatten();
+            div()
+                .flex()
+                .flex_col()
+                .px(u(8.))
+                .py(u(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(u(6.))
+                        .child(
+                            div()
+                                .text_size(u(fs::MD))
+                                .text_color(c(pal::ACC))
+                                .child(if matches!(l, gb_core::combine::Link::Append { .. }) { "⇣" } else { "⇢" }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(u(fs::MD))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(l.name_from(&d.source.path)),
+                                )
+                                .child(div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(l.how())),
+                        )
+                        .child(
+                            btn_quiet(("unlink", i), "✕")
+                                .text_size(u(fs::XS))
+                                .tooltip(tip("このつなぎを外す（足した列・行が消えます）"))
+                                .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_link(i, cx))),
+                        ),
+                )
+                .children(note.map(|n| div().pl(u(20.)).text_size(u(fs::XS)).text_color(c(pal::PICK_INK)).child(n)))
         });
+        div().flex().flex_col().px(u(8.)).pb(u(8.)).mb(u(4.)).border_b_1().border_color(c(pal::LINE2)).children(rows)
+    }
+
+    fn sidebar(&self, d: &Data, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // 列を、どの表から来たかでまとめる（つないでいなければ、見出しなしの 1 まとまり）
+        let grouped_cols = d.groups.len() > 1;
+        let mut items: Vec<gpui::AnyElement> = vec![];
+        for (gi, g) in d.groups.iter().enumerate() {
+            if grouped_cols {
+                items.push(
+                    div()
+                        .id(("group", gi))
+                        .px(u(8.))
+                        .pt(u(if gi == 0 { 4. } else { 14. }))
+                        .pb(u(2.))
+                        .child(heading(g.label.clone()))
+                        .into_any_element(),
+                );
+            }
+            for name in &g.columns {
+                if let Some((i, st)) = d.stats.iter().enumerate().find(|(_, st)| &st.name == name) {
+                    items.push(self.column_row(i, st, b, cx).into_any_element());
+                }
+            }
+        }
+        let links = (!b.links.is_empty()).then(|| self.link_rows(d, b));
         div()
             .flex()
             .flex_col()
@@ -466,10 +565,31 @@ impl MainView {
             .bg(c(pal::PANE))
             .border_r_1()
             .border_color(c(pal::LINE))
-            .child(div().flex().items_baseline().gap(u(8.)).px(u(16.)).pt(u(16.)).pb(u(8.)).child(heading("データの列")).child(
-                div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(format!("{} 列 · {} 行", d.stats.len(), grouped(d.table.rows))),
-            ))
-            .child(div().id("columns").flex_1().min_h_0().overflow_y_scroll().px(u(8.)).children(rows))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .pl(u(16.))
+                    .pr(u(8.))
+                    .pt(u(12.))
+                    .pb(u(6.))
+                    .child(div().flex().flex_1().items_baseline().gap(u(8.)).child(heading("データの列")).child(
+                        div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(format!(
+                            "{} 列 · {} 行",
+                            d.stats.len(),
+                            grouped(d.table.rows)
+                        )),
+                    ))
+                    .child(
+                        btn_quiet("link", "＋ つなぐ")
+                            .text_size(u(fs::SM))
+                            .tooltip(tip("ほかの表やファイルを組み合わせて、同じボードで見る"))
+                            .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_linker(Some(e.position()), cx))),
+                    ),
+            )
+            .children(links)
+            .child(div().id("columns").flex_1().min_h_0().overflow_y_scroll().px(u(8.)).children(items))
             .children(
                 d.table
                     .notes
@@ -558,7 +678,10 @@ impl Render for MainView {
             .on_action(cx.listener(|_, _: &Taller, _, cx| nudge(cx, (0, 0, 0, 1))))
             .on_action(cx.listener(|_, _: &Shorter, _, cx| nudge(cx, (0, 0, 0, -1))))
             .on_action(cx.listener(|me, _: &CloseTop, _, cx| {
-                if me.picker.is_some() {
+                if me.linker.is_some() {
+                    me.linker = None;
+                    cx.notify();
+                } else if me.picker.is_some() {
                     me.picker = None;
                     cx.notify();
                 } else if me.tables_open {
@@ -599,6 +722,7 @@ impl Render for MainView {
             field.update(cx, |i, cx| i.focus(window, cx));
         }
         let picker = self.picker_view(&d, &b, cx);
+        let linker = self.linker_view(&d, &b, cx);
         let filterbar = self.filterbar(&b, out.as_deref(), cx);
         let sidebar = self.sidebar(&d, &b, cx);
         // 升の幅（px）: 窓の幅から左の欄・組む欄・余白を引いた物。パネルが狭いときの出し分けに使う
@@ -610,6 +734,7 @@ impl Render for MainView {
             .child(div().flex().flex_1().min_h_0().child(sidebar).child(grid).children(ed))
             .children(menu)
             .children(picker)
+            .children(linker)
             .children(note)
     }
 }

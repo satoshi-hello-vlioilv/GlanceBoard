@@ -4,8 +4,8 @@
 //! 同じ字が多い工場のデータ（設備名・合金・区分）ではメモリも少ない。日時は「壁の時計の時刻」を 1970 年からの ms で持つ
 //! （時差の換算はしない。読み込むときに、時差つきの時刻だけこの PC の時刻へ直す）。
 
+use foldhash::HashMap;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// 文字の列で値が無い（NULL）印。

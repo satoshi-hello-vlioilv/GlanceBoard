@@ -4,8 +4,9 @@
 
 use crate::table::{Column, Data, Kind, NULL, Table};
 use crate::time::Bucket;
+use foldhash::{HashMap, HashMapExt};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 /// 値が無い行を表す字（絞り込みの札・グラフの項目）。
