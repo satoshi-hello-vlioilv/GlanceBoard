@@ -5,26 +5,28 @@
 
 pub mod charts;
 pub mod editor;
+mod grid;
 pub mod panel;
+mod picker;
 pub mod splash;
 pub mod welcome;
 
 use crate::state::{Data, Note, state};
 use crate::theme::{alpha, c, fs, pal, u};
 use crate::widgets::{Tone, btn, btn_primary, btn_quiet, chip, heading, kind_mark, seg, seg_btn, tip};
-use gb_core::board::{Board, Period, Size, flow};
+use gb_core::board::{Board, Period};
 use gb_core::eval::BoardOut;
 use gb_core::profile::ColumnStat;
 use gb_core::table::Kind;
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions, Window, actions, div, img, px,
-    relative,
+    App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions, Window, actions, div,
+    img, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use std::sync::Arc;
 
-actions!(gb, [OpenFile, Reload, AddPanel, CloseTop]);
+actions!(gb, [OpenFile, Reload, AddPanel, AddFilter, CloseTop, MoveLeft, MoveRight, MoveUp, MoveDown, Wider, Narrower, Taller, Shorter]);
 
 const CONTEXT: &str = "GbMain";
 
@@ -34,7 +36,17 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f5", Reload, Some(CONTEXT)),
         KeyBinding::new("ctrl-r", Reload, Some(CONTEXT)),
         KeyBinding::new("ctrl-n", AddPanel, Some(CONTEXT)),
+        KeyBinding::new("ctrl-f", AddFilter, Some(CONTEXT)),
         KeyBinding::new("escape", CloseTop, Some(CONTEXT)),
+        // 組んでいるパネルを動かす・大きさを変える
+        KeyBinding::new("left", MoveLeft, Some(CONTEXT)),
+        KeyBinding::new("right", MoveRight, Some(CONTEXT)),
+        KeyBinding::new("up", MoveUp, Some(CONTEXT)),
+        KeyBinding::new("down", MoveDown, Some(CONTEXT)),
+        KeyBinding::new("shift-right", Wider, Some(CONTEXT)),
+        KeyBinding::new("shift-left", Narrower, Some(CONTEXT)),
+        KeyBinding::new("shift-down", Taller, Some(CONTEXT)),
+        KeyBinding::new("shift-up", Shorter, Some(CONTEXT)),
     ]);
 }
 
@@ -49,6 +61,14 @@ pub fn pick_file(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// 組んでいるパネルを升の単位で動かす・大きさを変える（キー）。組んでいないときは何もしない。
+fn nudge(cx: &mut App, by: (i32, i32, i32, i32)) {
+    let st = state(cx);
+    if let Some(id) = st.read(cx).editing {
+        st.update(cx, |s, cx| s.nudge_panel(id, by, cx));
+    }
 }
 
 /// 落とされたファイル（読める物の最初の 1 つ）を開く。
@@ -110,6 +130,16 @@ pub struct MainView {
     title_for: Option<u64>,
     tables_open: bool,
     focus: FocusHandle,
+    /// 引いている最中のパネル
+    live: Option<grid::Live>,
+    /// 「＋ 絞る」の窓と、その字の欄（探す・下限・上限）
+    picker: Option<picker::Picker>,
+    find: Entity<InputState>,
+    lo: Entity<InputState>,
+    hi: Entity<InputState>,
+    /// 字の欄を空にする・指を置く（窓のある所でしかできないので、次に描くときに）
+    pending_clear: bool,
+    pending_focus: bool,
 }
 
 impl MainView {
@@ -129,9 +159,39 @@ impl MainView {
         })
         .detach();
         cx.observe(&state(cx), |_, _, cx| cx.notify()).detach();
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("探す"));
+        let lo = cx.new(|cx| InputState::new(window, cx).placeholder("空なら下は決めない"));
+        let hi = cx.new(|cx| InputState::new(window, cx).placeholder("空なら上は決めない"));
+        cx.subscribe(&find, |me: &mut MainView, _, e: &InputEvent, cx| match e {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => me.picker_enter(cx),
+            _ => {}
+        })
+        .detach();
+        for i in [&lo, &hi] {
+            cx.subscribe(i, |me: &mut MainView, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    me.picker_enter(cx)
+                }
+            })
+            .detach();
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        MainView { icon, title, title_for: None, tables_open: false, focus }
+        MainView {
+            icon,
+            title,
+            title_for: None,
+            tables_open: false,
+            focus,
+            live: None,
+            picker: None,
+            find,
+            lo,
+            hi,
+            pending_clear: false,
+            pending_focus: false,
+        }
     }
 
     fn topbar(&self, busy: Option<&str>, computing: bool, d: &Data, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -254,7 +314,7 @@ impl MainView {
             }))
     }
 
-    fn filterbar(&self, b: &Board, out: Option<&BoardOut>) -> impl IntoElement + use<> {
+    fn filterbar(&self, b: &Board, out: Option<&BoardOut>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let periods = seg().children(Period::PRESETS.iter().enumerate().map(|(i, p)| {
             let p2 = p.clone();
             seg_btn(("period", i), p.label(), &b.period == p).on_click(move |_, _, cx| {
@@ -309,8 +369,13 @@ impl MainView {
             .children(range)
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)))
             .children(chips)
+            .child(
+                btn("add-filter", "＋ 絞る")
+                    .tooltip(tip("どの列でも、値や範囲でボード全体を絞る（Ctrl+F）"))
+                    .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_picker_at(None, Some(e.position()), cx))),
+            )
             .when(b.slicers.is_empty(), |d| {
-                d.child(div().text_size(u(fs::SM)).text_color(c(pal::FAINT)).child("横棒を押すと、その値でボード全体を絞れます"))
+                d.child(div().text_size(u(fs::SM)).text_color(c(pal::FAINT)).child("横棒を押しても、その値で絞れます"))
             })
             .when(b.slicers.len() > 1, |d| {
                 d.child(
@@ -322,11 +387,12 @@ impl MainView {
             .children(problems.into_iter().enumerate().map(|(i, p)| chip(("problem", i), p, Tone::Bad)))
     }
 
-    fn sidebar(&self, d: &Data, b: &Board) -> impl IntoElement + use<> {
+    fn sidebar(&self, d: &Data, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows = d.stats.iter().enumerate().map(|(i, s)| {
             let name = s.name.clone();
             let is_axis = b.time_column.as_deref() == Some(s.name.as_str());
             let add_name = s.name.clone();
+            let filter_name = s.name.clone();
             let axis = (s.kind == Kind::Time).then(|| {
                 if is_axis {
                     chip(("axis", i), "期間の列", Tone::Ok).tooltip(tip("期間と推移は、この列の日時で数えます"))
@@ -372,12 +438,24 @@ impl MainView {
                         )
                         .children(axis.map(|a| div().pt(u(4.)).child(a))),
                 )
-                .child(div().opacity(0.).group_hover("col", |s| s.opacity(1.)).child(
-                    btn_quiet(("add-col", i), "＋").tooltip(tip(add_words(s))).on_click(move |_, _, cx| {
-                        let n = add_name.clone();
-                        state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
-                    }),
-                ))
+                // いつも見せる（隠すと、できることに気づけない）。目を引かないよう淡く
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .child(
+                            btn_quiet(("filter-col", i), "絞る")
+                                .text_size(u(fs::XS))
+                                .tooltip(tip(format!("「{}」の値や範囲でボードを絞る", s.name)))
+                                .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
+                                    me.open_picker_at(Some(filter_name.clone()), Some(e.position()), cx)
+                                })),
+                        )
+                        .child(btn_quiet(("add-col", i), "＋").tooltip(tip(add_words(s))).on_click(move |_, _, cx| {
+                            let n = add_name.clone();
+                            state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                        })),
+                )
         });
         div()
             .flex()
@@ -408,33 +486,6 @@ impl MainView {
                         .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.reset_board(cx))),
                 ),
             )
-    }
-
-    fn grid(&self, b: &Board, out: Option<&Arc<BoardOut>>, editing: Option<u64>, stale: bool, cols: u8) -> impl IntoElement + use<> {
-        let scale = |s: Size| if cols >= 12 { s } else { Size { w: ((s.w as u32 * cols as u32).div_ceil(12) as u8).max(1), h: s.h } };
-        let cells = flow(&b.panels.iter().map(|p| scale(p.size)).collect::<Vec<_>>(), cols);
-        let rows = cells.iter().map(|c| c.y as f32 + c.h as f32).fold(0.0, f32::max);
-        let step = panel::ROW_H + panel::GAP;
-        let items = b.panels.iter().zip(&cells).map(|(p, cell)| {
-            let o = out.and_then(|o| o.panels.iter().find(|(id, _)| *id == p.id)).map(|(_, o)| o);
-            div()
-                .absolute()
-                .left(relative(cell.x as f32 / cols as f32))
-                .w(relative(cell.w as f32 / cols as f32))
-                .top(u(cell.y as f32 * step))
-                .h(u(cell.h as f32 * step))
-                .pr(u(panel::GAP))
-                .pb(u(panel::GAP))
-                .child(panel::panel(p, o, b, editing == Some(p.id), stale))
-        });
-        div().id("grid").flex_1().min_w_0().h_full().overflow_y_scroll().child(
-            div()
-                .pl(u(PAD))
-                .pr(u(PAD - panel::GAP))
-                .pt(u(PAD))
-                .pb(u(PAD))
-                .child(div().relative().w_full().h(u(rows * step)).children(items)),
-        )
     }
 
     fn note(&self, n: Option<Note>) -> Option<impl IntoElement + use<>> {
@@ -497,8 +548,20 @@ impl Render for MainView {
             .on_action(|_: &OpenFile, _, cx| pick_file(cx))
             .on_action(|_: &Reload, _, cx| state(cx).update(cx, |s, cx| s.reload(cx)))
             .on_action(|_: &AddPanel, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx)))
+            .on_action(cx.listener(|me, _: &AddFilter, _, cx| me.open_picker(None, cx)))
+            .on_action(cx.listener(|_, _: &MoveLeft, _, cx| nudge(cx, (-1, 0, 0, 0))))
+            .on_action(cx.listener(|_, _: &MoveRight, _, cx| nudge(cx, (1, 0, 0, 0))))
+            .on_action(cx.listener(|_, _: &MoveUp, _, cx| nudge(cx, (0, -1, 0, 0))))
+            .on_action(cx.listener(|_, _: &MoveDown, _, cx| nudge(cx, (0, 1, 0, 0))))
+            .on_action(cx.listener(|_, _: &Wider, _, cx| nudge(cx, (0, 0, 1, 0))))
+            .on_action(cx.listener(|_, _: &Narrower, _, cx| nudge(cx, (0, 0, -1, 0))))
+            .on_action(cx.listener(|_, _: &Taller, _, cx| nudge(cx, (0, 0, 0, 1))))
+            .on_action(cx.listener(|_, _: &Shorter, _, cx| nudge(cx, (0, 0, 0, -1))))
             .on_action(cx.listener(|me, _: &CloseTop, _, cx| {
-                if me.tables_open {
+                if me.picker.is_some() {
+                    me.picker = None;
+                    cx.notify();
+                } else if me.tables_open {
                     me.tables_open = false;
                     cx.notify();
                 } else {
@@ -522,22 +585,31 @@ impl Render for MainView {
         }
         let note = self.note(note).map(|n| n.into_any_element());
         let topbar = self.topbar(busy.as_deref(), computing, &d, cx);
-        let width = f32::from(window.viewport_size().width) - SIDE_W - if editing.is_some() { editor::WIDTH } else { 0. };
-        let cols = if width < 1000. { 6 } else { 12 };
         let ed = editing.and_then(|id| b.panel(id)).map(|p| editor::editor(p, &d, &b, &self.title));
         let menu = self.tables_open.then(|| self.tables_menu(&d, cx));
+        if std::mem::take(&mut self.pending_clear) {
+            for i in [&self.find, &self.lo, &self.hi] {
+                i.update(cx, |i, cx| i.set_value("", window, cx));
+            }
+        }
+        if std::mem::take(&mut self.pending_focus) && self.picker.is_some() {
+            let ranged =
+                self.picker.as_ref().and_then(|p| p.column.as_deref()).and_then(|n| d.stat(n)).is_some_and(|s| !picker::by_values(s));
+            let field = if ranged { &self.lo } else { &self.find };
+            field.update(cx, |i, cx| i.focus(window, cx));
+        }
+        let picker = self.picker_view(&d, &b, cx);
+        let filterbar = self.filterbar(&b, out.as_deref(), cx);
+        let sidebar = self.sidebar(&d, &b, cx);
+        // 升の幅（px）: 窓の幅から左の欄・組む欄・余白を引いた物。パネルが狭いときの出し分けに使う
+        let canvas_w =
+            f32::from(window.viewport_size().width) - SIDE_W - if ed.is_some() { editor::WIDTH } else { 0.0 } - PAD - (PAD - panel::GAP);
+        let grid = self.grid(&b, out.as_ref(), editing, stale, canvas_w, cx);
         root.child(topbar)
-            .child(self.filterbar(&b, out.as_deref()))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.sidebar(&d, &b))
-                    .child(self.grid(&b, out.as_ref(), editing, stale, cols))
-                    .children(ed),
-            )
+            .child(filterbar)
+            .child(div().flex().flex_1().min_h_0().child(sidebar).child(grid).children(ed))
             .children(menu)
+            .children(picker)
             .children(note)
     }
 }

@@ -3,8 +3,10 @@
 //! 考えさせないための決め:
 //! - 日時の列はボードに 1 つ（期間・推移のグラフ・前の期間との比べはすべてこの列）。パネルごとに選ばせない。
 //! - 期間は「データの最新から」数える。古いファイルを開いても、空のボードにならない。
-//! - 並べ方は 12 列の升に、パネルの幅と高さだけを持たせて左上から詰める（位置の数を覚えさせない・重ならない）。
+//! - パネルは自分の置き場所（24 列の升の列・段・幅・高さ）を持つ。動かした物以外は動かない（layout.rs）。
+//!   size は「最初の大きさ」（12 列の升の単位）。置き場所が無いパネル（古いボード・足したばかり）は settle で置く。
 
+use crate::layout::{self, Rect};
 use crate::query::{Filter, Measure};
 use crate::time::{Bucket, DAY};
 use serde::{Deserialize, Serialize};
@@ -116,6 +118,16 @@ impl View {
         matches!(self, View::Column | View::Line)
     }
 
+    /// これより小さくすると中身が読めない大きさ（24 列の升の列・段）。
+    pub fn min_size(self) -> (u8, u16) {
+        match self {
+            View::Kpi => (4, 4),
+            View::Bar => (5, 5),
+            View::Column | View::Line => (6, 5),
+            View::Table => (8, 6),
+        }
+    }
+
     /// 新しく作るときの大きさ（幅は 12 列のうち・高さは段）。
     pub fn default_size(self) -> Size {
         match self {
@@ -127,7 +139,7 @@ impl View {
     }
 }
 
-/// パネルの大きさ（12 列の升の幅・段の高さ）。
+/// パネルの最初の大きさ（12 列の升の幅・146px の段の高さ。置き場所を決める元）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Size {
     pub w: u8,
@@ -159,6 +171,9 @@ pub struct Panel {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<Filter>,
     pub size: Size,
+    /// 升の上の置き場所（無ければ settle で決める）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Rect>,
 }
 
 fn default_top() -> usize {
@@ -178,6 +193,7 @@ impl Panel {
             columns: vec![],
             filters: vec![],
             size: view.default_size(),
+            at: None,
         }
     }
 
@@ -227,6 +243,68 @@ impl Board {
         self.panels.iter_mut().find(|p| p.id == id)
     }
 
+    /// 置き場所の無いパネルに置き場所を決め、上へ寄せる（ボードを変えたら毎回）。
+    /// どれも置き場所を持たない（古いボード・作ったばかり）なら、並びの順に詰めた形をそのまま移す。
+    pub fn settle(&mut self) {
+        if self.panels.iter().all(|p| p.at.is_none()) {
+            let cells = flow(&self.panels.iter().map(|p| p.size).collect::<Vec<_>>(), 12);
+            for (p, c) in self.panels.iter_mut().zip(cells) {
+                p.at = Some(layout::from_legacy(c.x, c.y, c.w, c.h));
+            }
+        }
+        let mut placed: Vec<Rect> = self.panels.iter().filter_map(|p| p.at).collect();
+        for p in self.panels.iter_mut().filter(|p| p.at.is_none()) {
+            let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
+            let r = layout::first_fit(&placed, s.w, s.h);
+            p.at = Some(r);
+            placed.push(r);
+        }
+        for p in self.panels.iter_mut() {
+            p.at = p.at.map(|r| r.fit(p.view.min_size()));
+        }
+        let mut rects = self.rects();
+        layout::compact(&mut rects, None);
+        self.set_rects(&rects);
+    }
+
+    /// パネルの置き場所（並びの順。settle の後なら全部ある）。
+    pub fn rects(&self) -> Vec<Rect> {
+        self.panels.iter().map(|p| p.at.unwrap_or(Rect { x: 0, y: 0, w: layout::COLS, h: 1 })).collect()
+    }
+
+    fn set_rects(&mut self, rects: &[Rect]) {
+        for (p, r) in self.panels.iter_mut().zip(rects) {
+            p.at = Some(*r);
+        }
+    }
+
+    /// パネルを target へ動かした（大きさを変えた）ときの、全部の置き場所（落とす前に見せる形）。
+    pub fn preview(&self, id: u64, target: Rect) -> Vec<Rect> {
+        let Some(i) = self.panels.iter().position(|p| p.id == id) else { return self.rects() };
+        layout::arrange(&self.rects(), i, target.fit(self.panels[i].view.min_size()))
+    }
+
+    /// パネルを target へ動かす（大きさを変える）。当たったパネルは下へ押され、全部が上へ寄る。
+    pub fn place(&mut self, id: u64, target: Rect) {
+        let rects = self.preview(id, target);
+        self.set_rects(&rects);
+    }
+
+    /// パネルを写して、すぐ下に置く（下の物は押し下げる）。新しい番号を返す。
+    pub fn duplicate(&mut self, id: u64) -> Option<u64> {
+        let i = self.panels.iter().position(|p| p.id == id)?;
+        let mut p = self.panels[i].clone();
+        let new = self.next_panel_id();
+        let at = p.at?;
+        p.id = new;
+        if !p.title.trim().is_empty() {
+            p.title = format!("{}（写し）", p.title);
+        }
+        self.panels.insert(i + 1, p);
+        self.place(new, Rect { y: at.bottom(), ..at });
+        Some(new)
+    }
+
     /// 列の値のスライサーを入れる・外す（同じ列の札は 1 つにまとめる）。
     pub fn toggle_value(&mut self, column: &str, value: &str) {
         use crate::query::Cond;
@@ -244,6 +322,12 @@ impl Board {
         } else {
             self.slicers.push(Filter::is_in(column, vec![value.to_string()]));
         }
+    }
+
+    /// 列の絞り込みを置き換える（範囲など。同じ列の札は 1 つ）。
+    pub fn set_filter(&mut self, f: Filter) {
+        self.slicers.retain(|s| s.column != f.column);
+        self.slicers.push(f);
     }
 
     /// その列で、その値を選んでいるか（グラフの棒を強める）。
@@ -347,6 +431,55 @@ mod tests {
         assert_eq!(cells[0].w, 6);
     }
 
+    fn sample_board() -> Board {
+        let t = crate::sample::table(2000, parse("2026-10-02 12:00").unwrap());
+        crate::suggest::auto_board(&SourceRef { path: "見本.sqlite3".into(), table: t.name.clone() }, &t, &crate::profile::profile(&t))
+    }
+
+    /// 古いボード（置き場所なし）は、前と同じ並びのまま今の升へ移る。
+    #[test]
+    fn old_boards_keep_their_arrangement() {
+        let mut b = sample_board();
+        let before = flow(&b.panels.iter().map(|p| p.size).collect::<Vec<_>>(), 12);
+        b.settle();
+        for (p, c) in b.panels.iter().zip(&before) {
+            let r = p.at.unwrap();
+            assert_eq!((r.x, r.w), (c.x * 2, c.w * 2), "{}", p.title());
+        }
+        // 置き場所はファイルに残り、読み直しても同じ
+        let j = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
+        // 前の版のファイル（at が無い）も読める
+        let old = j.replace(r#","at":"#, r#","old":"#);
+        assert!(serde_json::from_str::<Board>(&old).unwrap().panels.iter().all(|p| p.at.is_none()));
+    }
+
+    /// 足したパネルは空いた所に入り、既にあるパネルは動かない。
+    #[test]
+    fn adding_a_panel_moves_nothing_else() {
+        let mut b = sample_board();
+        b.settle();
+        let before = b.rects();
+        let id = b.next_panel_id();
+        b.panels.push(Panel::new(id, View::Kpi, Measure::count()));
+        b.settle();
+        assert_eq!(&b.rects()[..before.len()], &before[..]);
+        let dup = b.duplicate(b.panels[0].id).unwrap();
+        let (a, d) = (b.panel(b.panels[0].id).unwrap().at.unwrap(), b.panel(dup).unwrap().at.unwrap());
+        assert_eq!((d.x, d.y, d.w), (a.x, a.bottom(), a.w), "写しはすぐ下");
+    }
+
+    /// 小さすぎる大きさにはしない（数字が読めなくなる）。
+    #[test]
+    fn panels_do_not_shrink_below_their_minimum() {
+        let mut b = sample_board();
+        b.settle();
+        let id = b.panels[0].id;
+        b.place(id, Rect { x: 0, y: 0, w: 1, h: 1 });
+        let r = b.panel(id).unwrap().at.unwrap();
+        assert_eq!((r.w, r.h), View::Kpi.min_size());
+    }
+
     #[test]
     fn toggling_a_value_builds_one_chip_per_column() {
         let mut b = Board {
@@ -365,6 +498,8 @@ mod tests {
         b.toggle_value("設備", "CR1");
         b.toggle_value("設備", "SL2");
         assert!(b.slicers.is_empty(), "最後の値を外すと札も消える");
+        b.panels.push(Panel::new(1, View::Kpi, Measure::count()));
+        b.settle();
         let j = serde_json::to_string(&b).unwrap();
         assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
     }

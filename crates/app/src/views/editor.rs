@@ -1,12 +1,13 @@
 //! パネルを組む欄（右に出る）。変えるとすぐパネルに出る（「保存」「適用」を押させない）。
 //!
-//! 上から「何で見せるか → 何を数えるか → 何で分けるか → 大きさ」の順（決める順に並べ、前の答えで後ろの選べる物が絞られる）。
+//! 上から「何で見せるか → 何を数えるか → 何で分けるか → 見出し → 置き場所」の順（決める順に並べ、前の答えで後ろの選べる物が絞られる）。
 //! 選べない物は消さずに灰にして、訳を指を乗せたときに言う（なぜ無いのかを推測させない）。
 
 use crate::state::{Data, state};
 use crate::theme::{c, fs, pal, u};
 use crate::widgets::{Tone, btn, chip, heading, kind_mark, seg, seg_btn, tip};
-use gb_core::board::{Board, Panel, Size, View};
+use gb_core::board::{Board, Panel, View};
+use gb_core::layout::{self, COLS, Rect};
 use gb_core::query::{Agg, Measure};
 use gb_core::table::Kind;
 use gb_core::time::Bucket;
@@ -82,6 +83,9 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                         if p.view != v {
                             p.view = v;
                             p.size = v.default_size();
+                            // 見せ方に合う大きさへ（左上はそのまま。当たった物は下へ押される）
+                            let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
+                            p.at = p.at.map(|r| Rect { w: s.w, h: s.h, ..r });
                         }
                     }),
                 )
@@ -186,30 +190,40 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         split = Some(section("出す列（押して出す・隠す）").child(cols));
     }
 
-    // 大きさ
-    let widths = seg().children([(3u8, "1/4"), (4, "1/3"), (6, "1/2"), (8, "2/3"), (12, "全幅")].into_iter().map(|(w, l)| {
-        seg_btn(("w", w as usize), l, p.size.w == w).on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.size.w = w)))
+    // 置き場所（動かす・大きさは升の上で直に。ここは幅をそろえる近道と、写す・外す）
+    let at = p.at;
+    let widths = seg().children([(6u8, "1/4"), (8, "1/3"), (12, "1/2"), (16, "2/3"), (COLS, "全幅")].into_iter().map(|(w, l)| {
+        seg_btn(("w", w as usize), l, at.is_some_and(|r| r.w == w)).on_click(move |_, _, cx| {
+            if let Some(r) = at {
+                state(cx).update(cx, |s, cx| s.place_panel(id, Rect { w, x: r.x.min(COLS - w), ..r }, cx))
+            }
+        })
     }));
-    let heights = seg().children([1u8, 2, 3].into_iter().map(|h| {
-        seg_btn(("h", h as usize), format!("{h} 段"), p.size.h == h)
-            .on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.size = Size { w: p.size.w, h })))
-    }));
-    let size = section("大きさ").child(div().flex().flex_wrap().gap(u(8.)).child(widths).child(heights));
-
-    let place = section("並び").child(
-        div()
-            .flex()
-            .gap(u(6.))
-            .child(btn("prev", "← 前へ").on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.move_panel(id, -1, cx))))
-            .child(btn("next", "後ろへ →").on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.move_panel(id, 1, cx))))
-            .child(div().flex_1())
-            .child(
-                btn("drop", "外す")
-                    .text_color(c(pal::BAD))
-                    .tooltip(tip("このパネルを外す（知らせから元に戻せます）"))
-                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
-            ),
-    );
+    let place = section("置き場所と幅")
+        .child(widths)
+        .child(
+            div()
+                .text_size(u(fs::XS))
+                .text_color(c(pal::SUB))
+                .child("動かす: パネルの上の ⠿ を引く · 大きさ: 右下の角を引く\nキーでも: 矢印で動かす · Shift+矢印で大きさ"),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(u(6.))
+                .child(
+                    btn("dup", "写す")
+                        .tooltip(tip("同じパネルをすぐ下に作る（数え方を少し変えて並べて比べる）"))
+                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
+                )
+                .child(div().flex_1())
+                .child(
+                    btn("drop", "外す")
+                        .text_color(c(pal::BAD))
+                        .tooltip(tip("このパネルを外す（知らせから元に戻せます）"))
+                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
+                ),
+        );
 
     let name = section("見出し（空なら自動: 数えた物の言葉）").child(Input::new(title).cleanable(true));
 
@@ -249,7 +263,6 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 .child(section("何で見せるか").child(views))
                 .child(what)
                 .children(split)
-                .child(size)
                 .child(name)
                 .child(place),
         )
