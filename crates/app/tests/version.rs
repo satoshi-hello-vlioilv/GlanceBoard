@@ -1,7 +1,39 @@
-//! 版の管理の確かめ: Cargo.toml の版に、CHANGELOG.md の段（「## [版] - 日付」と中身）があるか。
-//! Release の説明はこの段から作るので、版を上げて書き忘れるとここで落ちる。
+//! 版の管理の確かめ: 版は Cargo.toml の [workspace.package] の version だけが元。
+//! - CHANGELOG.md に、その版の段（「## [版] - 日付」と中身）があるか（Release の説明はこの段から作る）。
+//! - 2 つの crate が版を workspace から受け取っているか（画面の版・exe の名前とプロパティ・Release のタグがそろう）。
+//! - Cargo.lock も同じ版か（CI は --locked で作るので、上げ忘れると Windows 版が作れない）。
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+const WORKSPACE: &str = include_str!("../../../Cargo.toml");
+const LOCK: &str = include_str!("../../../Cargo.lock");
+const CRATES: [(&str, &str); 2] =
+    [("glanceboard", include_str!("../Cargo.toml")), ("glanceboard-core", include_str!("../../core/Cargo.toml"))];
+
+/// [workspace.package] の version（release.yml の取り出しと同じ決まり）。
+fn workspace_version() -> Option<&'static str> {
+    let part = WORKSPACE.split("[workspace.package]").nth(1)?;
+    let part = part.split("\n[").next()?;
+    part.lines().find_map(|l| l.trim().strip_prefix("version")?.trim().strip_prefix('=')).map(|v| v.trim().trim_matches('"'))
+}
+
+/// Cargo.lock の、その名前の package の版。
+fn locked_version(name: &str) -> Option<&'static str> {
+    let at = LOCK.find(&format!("name = \"{name}\"\n"))?;
+    LOCK[at..].lines().nth(1)?.strip_prefix("version = ")?.trim_matches('"').into()
+}
+
+#[test]
+fn every_place_reads_the_same_version() {
+    let v = gb_ui::VERSION;
+    assert_eq!(workspace_version(), Some(v), "Cargo.toml の [workspace.package] の version と、画面の版が違います");
+    for (name, toml) in CRATES {
+        assert!(
+            toml.lines().any(|l| l.trim() == "version.workspace = true"),
+            "{name} の Cargo.toml は version.workspace = true にしてください"
+        );
+        assert_eq!(locked_version(name), Some(v), "Cargo.lock の {name} が {v} ではありません（cargo build で書き直してください）");
+    }
+}
 
 /// 「## [版]」の段の題と中身（次の「## [」の手前まで）。release.yml の取り出しと同じ決まり。
 fn section<'a>(log: &'a str, version: &str) -> Option<(&'a str, &'a str)> {

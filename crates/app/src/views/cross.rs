@@ -261,7 +261,8 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
             }
         }))
         .child(num(div(), total_w).h_full().flex().items_center().justify_end().bg(c(pal::SURFACE)).child(total_word));
-    let body = div().flex().flex_col().children(x.rows.iter().enumerate().map(|(r, k)| {
+    // 行はパネルの高さに合わせて伸びる（26〜44px）。表が短くても下に空きを残さず、升が大きくなって濃淡も読みやすい（v0.6.1 R6）
+    let body = div().flex_1().flex().flex_col().children(x.rows.iter().enumerate().map(|(r, k)| {
         let picked = k.is_value() && b.is_picked(&group, &names[r]);
         let soft = faded(b, &group, k) && !picked;
         let head = row_head(names[r].clone())
@@ -288,7 +289,9 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
         };
         div()
             .flex()
-            .h(u(26.))
+            .flex_1()
+            .min_h(u(26.))
+            .max_h(u(44.))
             .items_center()
             .text_size(u(fs::SM))
             .border_b_1()
@@ -336,7 +339,14 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
         .size_full()
         .child(
             div().id(("xtable", p.id)).flex_1().min_h_0().overflow_scroll().child(
-                div().flex().flex_col().min_w(u(head_w + widths.iter().sum::<f32>() + total_w)).child(header).child(body).child(foot),
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_h_full()
+                    .min_w(u(head_w + widths.iter().sum::<f32>() + total_w))
+                    .child(header)
+                    .child(body)
+                    .child(foot),
             ),
         )
         .when(!note.is_empty(), |d| d.child(div().pt(u(6.)).text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(note.join(" · "))))

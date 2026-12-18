@@ -4,6 +4,8 @@
 //! - パネルは自分の位置（列・段）と大きさを持つ。並びの順で位置が決まる詰め方はやめる（動かした物以外は動かない）。
 //! - 上へ寄せる（重力）。空いた段は残さない。置いた所に他のパネルがあれば、そのパネルを下へ押す。
 //! - 動かしている間は、動かす物を指の下に留め、ほかを寄せ直した形を見せる（落とす前に結果が分かる）。
+//! - 広げた（大きさを変えた）とき、横に並んでいた物は、同じ段の空いた幅に収まるなら縮めて横に残す（最小の幅まで）。
+//!   下へ押すと、押された物の横に穴が残り、並びも崩れる（v0.6.1 R5）。収まらなければ今までどおり下へ押す。
 
 use serde::{Deserialize, Serialize};
 
@@ -75,12 +77,58 @@ pub fn compact(rects: &mut [Rect], pinned: Option<usize>) {
 }
 
 /// i 番目を target へ動かした（大きさを変えた）ときの並び。落とした後の形（target を留めて寄せ、最後に全部を上へ寄せる）。
-pub fn arrange(rects: &[Rect], i: usize, target: Rect) -> Vec<Rect> {
+/// mins はパネルごとの最小の幅・高さ（rects と同じ順）。大きさだけを変えたとき（左上が同じ）、横に並んでいた物を
+/// 同じ段の空いた幅へ縮めて残すのに使う。
+pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Vec<Rect> {
     let mut v = rects.to_vec();
+    let before = v[i];
     v[i] = target;
+    if (before.x, before.y) == (target.x, target.y) {
+        make_room_beside(&mut v, mins, i, before);
+    }
     compact(&mut v, Some(i));
     compact(&mut v, None);
     v
+}
+
+/// 大きさを変えた i 番目（前は before）に当たる、横に並んでいた物を、同じ段の空いた幅へ寄せる・縮める。
+/// 並んでいた側（左か右）の空きだけを見る。最小の幅に足りなければ動かさない（後で下へ押される）。
+fn make_room_beside(v: &mut [Rect], mins: &[(u8, u16)], i: usize, before: Rect) {
+    let t = v[i];
+    for j in 0..v.len() {
+        let o = v[j];
+        let beside = o.y < before.bottom() && before.y < o.bottom();
+        if j == i || !beside || !o.overlaps(&t) {
+            continue;
+        }
+        // 段の帯 [o.y, o.bottom) で、ほかの物が使っている列
+        let used = |x: u8| v.iter().enumerate().any(|(k, r)| k != j && r.x <= x && x < r.x + r.w && r.y < o.bottom() && o.y < r.bottom());
+        let right = o.x * 2 + o.w >= t.x * 2 + t.w;
+        let (lo, hi) = if right {
+            let lo = t.x + t.w;
+            (lo, (lo..COLS).find(|&x| used(x)).unwrap_or(COLS))
+        } else {
+            let hi = t.x;
+            ((0..hi).rev().find(|&x| used(x)).map_or(0, |x| x + 1), hi)
+        };
+        let room = hi.saturating_sub(lo);
+        let min_w = mins.get(j).map_or(1, |m| m.0);
+        if room >= min_w.max(1) {
+            let w = o.w.min(room);
+            v[j] = Rect { x: if right { lo } else { hi - w }, w, ..o };
+        }
+    }
+}
+
+/// 穴の数（升の段のうち、下にパネルがあるのに何も無い升の数）。並べ方の物差し（少ないほど詰まって見やすい）。
+pub fn holes(rects: &[Rect]) -> usize {
+    let mut n = 0;
+    for x in 0..COLS {
+        let covered = |y: u16| rects.iter().any(|r| r.x <= x && x < r.x + r.w && r.y <= y && y < r.bottom());
+        let low = rects.iter().filter(|r| r.x <= x && x < r.x + r.w).map(Rect::bottom).max().unwrap_or(0);
+        n += (0..low).filter(|&y| !covered(y)).count();
+    }
+    n
 }
 
 /// 古い形（12 列・1 段 146px の升）の位置を、今の升に移す。
@@ -119,7 +167,7 @@ mod tests {
     fn moving_one_panel_leaves_the_others_where_they_were() {
         let v = vec![r(0, 0, 6, 5), r(6, 0, 6, 5), r(12, 0, 6, 5), r(18, 0, 6, 5), r(0, 5, 16, 9), r(16, 5, 8, 9)];
         // 右下の横棒を左上の数字と同じ列へ（数字を押し下げる）
-        let out = arrange(&v, 5, r(0, 0, 8, 9));
+        let out = arrange(&v, &[(1, 1); 6], 5, r(0, 0, 8, 9));
         no_overlap(&out);
         assert_eq!(out[5], r(0, 0, 8, 9), "落とした所に置く");
         assert_eq!(out[2], v[2], "当たらない物は動かない");
@@ -131,16 +179,48 @@ mod tests {
     #[test]
     fn dragging_below_swaps_and_a_small_nudge_snaps_back() {
         let v = vec![r(0, 0, 24, 4), r(0, 4, 24, 4)];
-        assert_eq!(arrange(&v, 0, r(0, 6, 24, 4)), vec![r(0, 4, 24, 4), r(0, 0, 24, 4)]);
-        assert_eq!(arrange(&v, 0, r(0, 2, 24, 4)), v);
+        assert_eq!(arrange(&v, &[(1, 1); 2], 0, r(0, 6, 24, 4)), vec![r(0, 4, 24, 4), r(0, 0, 24, 4)]);
+        assert_eq!(arrange(&v, &[(1, 1); 2], 0, r(0, 2, 24, 4)), v);
     }
 
     #[test]
     fn resizing_pushes_the_neighbour_below_down() {
         let v = vec![r(0, 0, 12, 5), r(0, 5, 12, 5), r(12, 0, 12, 10)];
-        let out = arrange(&v, 0, r(0, 0, 12, 8));
+        let out = arrange(&v, &[(1, 1); 3], 0, r(0, 0, 12, 8));
         assert_eq!(out[1], r(0, 8, 12, 5));
         assert_eq!(out[2], v[2]);
+    }
+
+    /// 広げたとき、横に並んでいた物は同じ段の空いた幅へ縮めて残す（下へ押して横に穴を作らない）。
+    /// 例: 1/3 の横棒と 2/3 の横棒の段で、左を 2/3 に広げる → 右は 1/3 に縮んで同じ段に残る。
+    #[test]
+    fn widening_keeps_the_neighbour_on_the_same_row() {
+        let v = vec![r(0, 0, 8, 5), r(8, 0, 16, 5), r(0, 5, 24, 6)];
+        let mins = [(5, 5), (5, 5), (8, 6)];
+        assert_eq!(holes(&v), 0);
+        let out = arrange(&v, &mins, 0, r(0, 0, 16, 10));
+        no_overlap(&out);
+        assert_eq!(out[1], r(16, 0, 8, 5), "右の物は右の空きに縮んで残る");
+        assert_eq!(out[2], r(0, 10, 24, 6));
+        // 前の決まり（下へ押す）だと、押された物の左に 8 列 × 5 段、広げた物の右に 8 列 × 10 段の穴が残っていた
+        let pushed = vec![r(0, 0, 16, 10), r(8, 10, 16, 5), r(0, 15, 24, 6)];
+        assert_eq!(holes(&pushed), 8 * 5 + 8 * 10);
+        // 今は、縮めた物の下（広げた物の方が高い分）の 8 列 × 5 段だけ
+        assert_eq!(holes(&out), 8 * 5);
+    }
+
+    /// 空いた幅が最小の幅に足りなければ、今までどおり下へ押す。左に並んでいた物は左の空きへ。
+    #[test]
+    fn a_neighbour_too_narrow_to_fit_still_goes_below() {
+        let v = vec![r(0, 0, 12, 5), r(12, 0, 12, 5)];
+        let out = arrange(&v, &[(5, 5), (8, 5)], 0, r(0, 0, 20, 5));
+        assert_eq!(out[1], r(12, 5, 12, 5), "4 列しか空かない（最小 8）ので下へ");
+        let out = arrange(&v, &[(5, 5), (5, 5)], 1, r(12, 0, 12, 5).fit((1, 1)));
+        assert_eq!(out, v, "大きさが同じなら何も変えない");
+        let v = vec![r(0, 0, 8, 5), r(8, 0, 8, 5), r(16, 0, 8, 5)];
+        let out = arrange(&v, &[(4, 4); 3], 1, r(8, 0, 12, 5));
+        no_overlap(&out);
+        assert_eq!((out[0], out[2]), (v[0], r(20, 0, 4, 5)), "右の物だけが縮む");
     }
 
     #[test]

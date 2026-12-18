@@ -159,7 +159,14 @@ fn change(before: &Board, after: &Board) -> Option<(String, String)> {
     }
     let resized: Vec<&(&Panel, &Panel)> =
         pairs.iter().filter(|(a, b)| a.at.map(|r| (r.w, r.h)) != b.at.map(|r| (r.w, r.h)) || a.size != b.size).collect();
-    if let [(_, b)] = resized.as_slice() {
+    // 広げると横の物が縮むことがある（layout::arrange）。そのときは広がった物が、人が変えた物
+    let grew: Vec<&(&Panel, &Panel)> =
+        resized.iter().copied().filter(|(a, b)| matches!((a.at, b.at), (Some(x), Some(y)) if y.w > x.w || y.h > x.h)).collect();
+    let one = match (resized.as_slice(), grew.as_slice()) {
+        ([p], _) | (_, [p]) => Some(p.1),
+        _ => None,
+    };
+    if let Some(b) = one {
         return on(format!("「{}」の大きさを変える", title(b)), "size", b.id);
     }
     if before.name != after.name {
