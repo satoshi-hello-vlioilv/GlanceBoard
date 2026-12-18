@@ -33,14 +33,19 @@ jobs:
         run: cargo test --locked --workspace
       - name: exe を作る
         run: cargo build --release --locked -p glanceboard
-      - name: 起動の確かめ（窓が開いて 20 秒落ちない）
+      # 窓が開くだけでなく、起動画面から本体の画面まで移ることを確かめる（v0.1.0 は起動画面で固まっていた）
+      - name: 起動の確かめ（本体の画面まで移る）
         run: |
           $env:GB_HOME = "$env:RUNNER_TEMP\gb-home"
+          $env:GB_STARTUP_CHECK = "45"
           $p = Start-Process -FilePath "target\release\GlanceBoard.exe" -PassThru
-          Start-Sleep -Seconds 20
-          if ($p.HasExited) { Write-Host "起動してすぐ終わりました（終わりの番号 $($p.ExitCode)）"; exit 1 }
-          Stop-Process -Id $p.Id -Force
-          Write-Host "起動して 20 秒動いていました"
+          if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; Write-Host "60 秒たっても終わりませんでした"; exit 1 }
+          switch ($p.ExitCode) {
+            0 { Write-Host "起動画面から本体の画面へ移りました" }
+            3 { Write-Host "45 秒たっても起動画面のままでした"; exit 1 }
+            4 { Write-Host "本体の画面へ移る前に窓が閉じました"; exit 1 }
+            default { Write-Host "途中で終わりました（終わりの番号 $($p.ExitCode)）"; exit 1 }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: GlanceBoard-windows

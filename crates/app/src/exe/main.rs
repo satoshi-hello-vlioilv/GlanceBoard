@@ -2,26 +2,8 @@
 //! GlanceBoard を起こす。起動画面を出し、覚えを読み・前のファイルを開き・数え終えたら本体の画面へ替える。
 
 use gb_ui::views::splash::Splash;
-use gb_ui::{APP_ID, Assets, ICON_PNG, NAME, SUBTITLE, state};
-use gpui::{AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px, size};
-use std::time::Duration;
-
-/// 起動画面が済むのを待ち、本体の画面へ替える。
-async fn watch(win: WindowHandle<Splash>, cx: &mut AsyncApp) {
-    loop {
-        cx.background_executor().timer(Duration::from_millis(50)).await;
-        let r = cx.update_window(win.into(), |_, window, cx| {
-            let ready = win.read(cx).map(|s| s.ready(cx)).unwrap_or(false);
-            if ready {
-                window.replace_root(cx, gb_ui::main_root);
-            }
-            ready
-        });
-        if !matches!(r, Ok(false)) {
-            return; // 替えた、または窓が閉じた
-        }
-    }
-}
+use gb_ui::{APP_ID, Assets, ICON_PNG, NAME, SUBTITLE, startup, state};
+use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 fn main() {
     gpui_platform::application().with_assets(Assets).run(|cx| {
@@ -43,9 +25,17 @@ fn main() {
         })
         .detach();
         cx.activate(true);
+        let check = startup::check_limit();
+        if let Some(limit) = check {
+            startup::arm_check(limit);
+        }
         cx.spawn(async move |cx| {
-            if let Ok(win) = opening.await {
-                watch(win, cx).await
+            let done = match opening.await {
+                Ok(win) => startup::watch(win, cx).await,
+                Err(_) => startup::Switch::Closed,
+            };
+            if check.is_some() {
+                startup::finish_check(done, cx).await;
             }
         })
         .detach();

@@ -1,5 +1,6 @@
 //! GlanceBoard の画面（GPUI）。起動は `exe/main.rs`、絵の確かめは `examples/shoot.rs`。
 
+pub mod startup;
 pub mod state;
 pub mod theme;
 pub mod views;
