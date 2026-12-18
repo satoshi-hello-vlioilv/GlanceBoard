@@ -1,9 +1,16 @@
 # Windows 版を作って確かめる（CI と Release の両方から呼ぶ）。
-# 作った exe は成果物 GlanceBoard-windows に置く。
+# 作った exe は版を名前に入れ（GlanceBoard-v0.1.1-windows-x64.exe）、成果物 GlanceBoard-v0.1.1-windows に置く。
 name: Windows 版
 
 on:
   workflow_call:
+    outputs:
+      version:
+        description: Cargo.toml の版（例 0.1.1）
+        value: ${{ jobs.build.outputs.version }}
+      artifact:
+        description: 成果物の名前
+        value: ${{ jobs.build.outputs.artifact }}
 
 permissions:
   contents: read
@@ -12,6 +19,9 @@ jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 50
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      artifact: ${{ steps.ver.outputs.artifact }}
     defaults:
       run:
         shell: pwsh
@@ -29,6 +39,18 @@ jobs:
           git log -1 --format='%H %s'
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: Swatinem/rust-cache@v2
+      - name: 版を読む（Cargo.toml）
+        id: ver
+        shell: bash
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | select(.name == "glanceboard") | .version')
+          test -n "$v"
+          {
+            echo "version=$v"
+            echo "artifact=GlanceBoard-v$v-windows"
+            echo "exe=GlanceBoard-v$v-windows-x64.exe"
+          } >> "$GITHUB_OUTPUT"
+          echo "版: v$v"
       - name: 試験（Windows）
         run: cargo test --locked --workspace
       - name: exe を作る
@@ -46,8 +68,12 @@ jobs:
             4 { Write-Host "本体の画面へ移る前に窓が閉じました"; exit 1 }
             default { Write-Host "途中で終わりました（終わりの番号 $($p.ExitCode)）"; exit 1 }
           }
+      - name: 版を名前に入れる
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\GlanceBoard.exe "dist\${{ steps.ver.outputs.exe }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: GlanceBoard-windows
-          path: target/release/GlanceBoard.exe
+          name: ${{ steps.ver.outputs.artifact }}
+          path: dist/${{ steps.ver.outputs.exe }}
           if-no-files-found: error

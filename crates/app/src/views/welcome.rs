@@ -181,7 +181,14 @@ pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement + use<> {
                     div()
                         .flex()
                         .flex_col()
-                        .child(div().text_size(u(28.)).font_weight(FontWeight::BOLD).child(crate::NAME))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(u(10.))
+                                .child(div().text_size(u(28.)).font_weight(FontWeight::BOLD).child(crate::NAME))
+                                .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(crate::VERSION_LABEL)),
+                        )
                         .child(div().text_size(u(fs::LG)).text_color(c(pal::SUB)).child(crate::SUBTITLE)),
                 ),
             )

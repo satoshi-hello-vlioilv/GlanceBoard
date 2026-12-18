@@ -189,6 +189,7 @@ impl MainView {
             .border_color(c(pal::LINE))
             .child(img(self.icon.clone()).size(u(26.)))
             .child(div().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(crate::NAME))
+            .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(crate::VERSION_LABEL))
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)).mx(u(4.)))
             .child(source)
             .child(div().flex_1())

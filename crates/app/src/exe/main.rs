@@ -2,7 +2,7 @@
 //! GlanceBoard を起こす。起動画面を出し、覚えを読み・前のファイルを開き・数え終えたら本体の画面へ替える。
 
 use gb_ui::views::splash::Splash;
-use gb_ui::{APP_ID, Assets, ICON_PNG, NAME, SUBTITLE, startup, state};
+use gb_ui::{APP_ID, Assets, ICON_PNG, NAME, SUBTITLE, VERSION_LABEL, startup, state};
 use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 fn main() {
@@ -11,7 +11,7 @@ fn main() {
         let st = state::install(cx, gb_core::store::home(), true);
         let bounds = Bounds::centered(None, size(px(1600.), px(1000.)), cx);
         let options = WindowOptions {
-            titlebar: Some(TitlebarOptions { title: Some(format!("{NAME} — {SUBTITLE}").into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some(format!("{NAME} {VERSION_LABEL} — {SUBTITLE}").into()), ..Default::default() }),
             window_bounds: Some(WindowBounds::Maximized(bounds)),
             window_min_size: Some(size(px(960.), px(640.))),
             app_id: Some(APP_ID.into()),

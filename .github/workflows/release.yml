@@ -1,16 +1,12 @@
 # Release を出す。
-# - ボタン: Actions → Release → Run workflow（main で押す）。版は空なら Cargo.toml の版（例 v0.1.0）。
+# - ボタン: Actions → Release → Run workflow（main で押す）。版は Cargo.toml の版（例 v0.1.1）。
 #   その時点の main から Windows 版を作って確かめ、Release を作って exe と .sha256 を添える。
-# - GitHub の画面で Release を公開したときも、そのタグの commit から作った exe を添える。
+#   説明は CHANGELOG.md のその版の段と、ダウンロードの案内。
+# - GitHub の画面で Release を公開したときも、そのタグの commit から作った exe を添える（タグは Cargo.toml の版に合わせる）。
 name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 版の名前（空なら Cargo.toml の版。例 v0.1.0）
-        required: false
-        default: ""
   release:
     types: [published]
 
@@ -33,27 +29,26 @@ jobs:
         run: |
           echo "::error::Release は main から出します（いまは ${GITHUB_REF}）"
           exit 1
-      - name: 版を決める
+      - name: 版を決める（Cargo.toml と CHANGELOG.md）
         id: tag
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT: ${{ inputs.tag }}
           PUBLISHED: ${{ github.event.release.tag_name }}
         run: |
-          if [ -n "$PUBLISHED" ]; then
-            tag="$PUBLISHED"
-          elif [ -n "$INPUT" ]; then
-            tag="$INPUT"
-          else
-            v=$(gh api "repos/${{ github.repository }}/contents/Cargo.toml?ref=${{ github.sha }}" --jq .content | base64 -d \
-              | awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); sub(/version=/,""); print; exit}')
-            tag="v$v"
-          fi
+          file() { gh api "repos/${{ github.repository }}/contents/$1?ref=${{ github.sha }}" --jq .content | base64 -d; }
+          v=$(file Cargo.toml | awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); sub(/version=/,""); print; exit}')
+          tag="v$v"
           if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
-            echo "::error::版の名前「$tag」は v1.2.3 の形にしてください"; exit 1
+            echo "::error::Cargo.toml の版「$v」が読めません"; exit 1
+          fi
+          if [ -n "$PUBLISHED" ] && [ "$PUBLISHED" != "$tag" ]; then
+            echo "::error::タグ「$PUBLISHED」が Cargo.toml の版「$tag」と違います。画面や exe の版とそろうよう、タグを $tag にしてください"; exit 1
+          fi
+          if ! file CHANGELOG.md | grep -q "^## \[$v\]"; then
+            echo "::error::CHANGELOG.md に「## [$v]」の段がありません"; exit 1
           fi
           if [ -z "$PUBLISHED" ] && gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "::error::Release「$tag」はもうあります。版を上げてから押してください"; exit 1
+            echo "::error::Release「$tag」はもうあります。Cargo.toml の版を上げてから押してください"; exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "版: $tag"
@@ -71,23 +66,32 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: GlanceBoard-windows
+          name: ${{ needs.windows.outputs.artifact }}
           path: dist
       - name: Release を作って exe を添える
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
+          BUILT: v${{ needs.windows.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
+          if [ "$TAG" != "$BUILT" ]; then
+            echo "::error::作った exe の版 $BUILT が Release の版 $TAG と違います"; exit 1
+          fi
           cd dist
           exe="GlanceBoard-${TAG}-windows-x64.exe"
-          mv GlanceBoard.exe "$exe"
+          test -f "$exe"
           sha256sum "$exe" > "$exe.sha256"
           cat "$exe.sha256"
           if [ "${{ github.event_name }}" = "release" ]; then
             gh release upload "$TAG" "$exe" "$exe.sha256" --clobber --repo "$REPO"
           else
-            cat > notes.md <<NOTES
+            # CHANGELOG.md の「## [版]」の段（次の「## [」の手前まで。tests/version.rs と同じ決まり）
+            gh api "repos/$REPO/contents/CHANGELOG.md?ref=${{ github.sha }}" --jq .content | base64 -d \
+              | awk -v h="## [${TAG#v}]" 'index($0, h) == 1 {f = 1; next} f && /^## \[/ {exit} f' > notes.md
+            if ! grep -q '[^[:space:]]' notes.md; then echo "::error::CHANGELOG.md の段が空です"; exit 1; fi
+            cat >> notes.md <<NOTES
+
           ## ダウンロード（Windows）
           - \`$exe\` を落として、そのまま起動します（インストールは要りません）。
           - 署名していないので、初めは「Windows によって PC が保護されました」と出ることがあります。そのときは「詳細情報」→「実行」を押してください。
