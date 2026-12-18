@@ -1,0 +1,203 @@
+//! ページの札（升の上の帯）。押して移る・二度押しか ▾ で名前・並べ替え・外す。パネルの ⠿ を札へ引くと、そのページへ移る。
+//!
+//! 決め（docs/DESIGN.md 10章「v0.3.1 でしたこと」）:
+//! - 絞り込みと期間はボード全体に効くので、帯はその下・升のすぐ上に置く（効く範囲を並びで示す）。
+//! - 札には、そのページのパネルの数を添える（開かずに、どこに何があるかの手がかり）。
+//! - 1 ページでも札を出す（ページという物があることを、使う前から見せる）。
+//! - 外すのは確かめずに外し、知らせから元に戻せる（確かめの窓で手を止めない）。
+
+use super::panel::PanelDrag;
+use super::{MainView, PAD};
+use crate::state::state;
+use crate::theme::{c, fs, pal, u};
+use crate::widgets::{btn, btn_quiet, heading, tip};
+use gb_core::board::Board;
+use gpui::prelude::*;
+use gpui::{ClickEvent, Context, FontWeight, Pixels, Point, div, px};
+use gpui_component::input::Input;
+
+/// 窓の幅。
+const WIDTH: f32 = 300.0;
+
+/// 開いているページの窓（名前・並べ替え・外す）。
+pub(super) struct PageMenu {
+    pub page: u16,
+    pub at: Option<Point<Pixels>>,
+}
+
+impl MainView {
+    /// ページの窓を開く（名前の欄に指を置き、今の名前を入れておく）。
+    pub fn open_page_menu(&mut self, page: u16, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        self.page_menu = Some(PageMenu { page, at });
+        self.picker = None;
+        self.linker = None;
+        self.tables_open = false;
+        self.pending_page = true;
+        cx.notify();
+    }
+
+    /// 升の上のページの札。
+    pub(super) fn page_tabs(&self, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let n = b.page_count();
+        let moving = n > 1 && self.live.as_ref().is_some_and(|l| !l.resize());
+        let tabs = (0..n).map(|i| {
+            let on = i == b.page;
+            let count = b.on_page(i).count();
+            let label = div()
+                .flex()
+                .items_baseline()
+                .gap(u(6.))
+                .child(div().text_size(u(fs::MD)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(b.page_name(i)))
+                .child(div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(count.to_string()));
+            div()
+                .id(("page", i as usize))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(u(2.))
+                .h(u(34.))
+                .pl(u(12.))
+                .pr(u(if on { 4. } else { 12. }))
+                .border_b_2()
+                .border_color(if on { c(pal::ACC) } else { gpui::transparent_black() })
+                .text_color(if on { c(pal::ACC) } else { c(pal::SUB) })
+                .cursor_pointer()
+                .when(!on, |d| d.hover(|s| s.text_color(c(pal::TXT)).bg(c(pal::LINE2))))
+                .rounded_t(u(6.))
+                .tooltip(tip(if on {
+                    "二度押しで名前・並べ替え・外す"
+                } else {
+                    "押してこのページへ（二度押しで名前など）"
+                }))
+                .child(label)
+                .when(on, |d| {
+                    d.child(
+                        btn_quiet(("page-menu", i as usize), "▾").min_w(u(22.)).h(u(22.)).tooltip(tip("名前・並べ替え・外す")).on_click(
+                            cx.listener(move |me, e: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                me.open_page_menu(i, Some(e.position()), cx)
+                            }),
+                        ),
+                    )
+                })
+                .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
+                    if e.click_count() >= 2 {
+                        me.open_page_menu(i, Some(e.position()), cx);
+                    } else {
+                        state(cx).update(cx, |s, cx| s.set_page(i, cx));
+                    }
+                }))
+                // パネルを札へ落とすと、そのページへ移る
+                .drag_over::<PanelDrag>(move |s, d, _, _| if d.resize || on { s } else { s.bg(c(pal::ACC_SOFT)).text_color(c(pal::ACC)) })
+                .on_drop(move |d: &PanelDrag, _, cx| {
+                    if !d.resize {
+                        state(cx).update(cx, |s, cx| s.move_panel_to_page(d.id, i, cx))
+                    }
+                })
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_end()
+            .gap(u(2.))
+            .h(u(42.))
+            .pl(u(PAD - 4.))
+            .pr(u(PAD))
+            .border_b_1()
+            .border_color(c(pal::LINE))
+            .children(tabs)
+            .child(
+                btn_quiet("add-page", "＋ ページ")
+                    .text_size(u(fs::SM))
+                    .mb(u(4.))
+                    .ml(u(6.))
+                    .tooltip(tip("ページを足す（見る物ごとにボードを分ける。絞り込みは全ページに効く）"))
+                    .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_page(cx))),
+            )
+            .child(div().flex_1())
+            .child(div().mb(u(10.)).text_size(u(fs::SM)).text_color(c(pal::FAINT)).child(if moving {
+                "札へ落とすと、そのページへ移ります"
+            } else if n > 1 {
+                "Ctrl+PageUp / PageDown でページを移る"
+            } else {
+                ""
+            }))
+    }
+
+    /// ページの窓（名前・並べ替え・外す）。
+    pub(super) fn page_menu_view(&self, b: &Board, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let m = self.page_menu.as_ref()?;
+        let (page, n) = (m.page, b.page_count());
+        if page >= n {
+            return None;
+        }
+        let close = btn_quiet("page-x", "✕").tooltip(tip("閉じる（Esc）")).on_click(cx.listener(|me, _, _, cx| {
+            me.page_menu = None;
+            cx.notify();
+        }));
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(u(8.))
+            .px(u(14.))
+            .h(u(46.))
+            .child(div().flex_1().text_size(u(fs::LG)).font_weight(FontWeight::SEMIBOLD).child("ページ"))
+            .child(close);
+        let (left, right) = (self.shift_listener(page, -1, n, cx), self.shift_listener(page, 1, n, cx));
+        let order = div()
+            .flex()
+            .items_center()
+            .gap(u(6.))
+            .child(heading("並び").flex_1())
+            .child(btn("page-left", "← 左へ").when(page == 0, |d| d.opacity(0.4)).when(page > 0, |d| d.on_click(left)))
+            .child(btn("page-right", "右へ →").when(page + 1 >= n, |d| d.opacity(0.4)).when(page + 1 < n, |d| d.on_click(right)));
+        let count = b.on_page(page).count();
+        let remove = (n > 1).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(u(8.))
+                .pt(u(12.))
+                .border_t_1()
+                .border_color(c(pal::LINE2))
+                .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(if count == 0 {
+                    "知らせから元に戻せます".to_string()
+                } else {
+                    format!("パネル {count} 枚も外れます（知らせから元に戻せます）")
+                }))
+                .child(btn("page-drop", "このページを外す").text_color(c(pal::BAD)).on_click(cx.listener(move |me, _, _, cx| {
+                    me.page_menu = None;
+                    state(cx).update(cx, |s, cx| s.remove_page(page, cx));
+                })))
+        });
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(u(12.))
+            .px(u(14.))
+            .pb(u(14.))
+            .child(div().flex().flex_col().gap(u(4.)).child(heading("名前")).child(Input::new(&self.page_title).cleanable(true)))
+            .child(order)
+            .children(remove);
+        let card = super::popover("page-menu", WIDTH).child(head).child(body).child(div().h(px(0.)));
+        Some(super::floating(card, m.at))
+    }
+
+    /// ページを隣と入れ替える（窓は動いたページに付いていく）。
+    fn shift_listener(
+        &self,
+        page: u16,
+        by: i32,
+        n: u16,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+        cx.listener(move |me: &mut MainView, _: &ClickEvent, _, cx| {
+            state(cx).update(cx, |s, cx| s.shift_page(page, by, cx));
+            if let Some(m) = me.page_menu.as_mut() {
+                m.page = (m.page as i32 + by).clamp(0, n as i32 - 1) as u16;
+            }
+            cx.notify();
+        })
+    }
+}

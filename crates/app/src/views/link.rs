@@ -30,7 +30,12 @@ pub(super) struct Picked {
     pub guesses: Vec<KeyGuess>,
     /// 縦につなぐのに向く度合い（同じ名前の列の割合）
     pub fit: f64,
+    /// 先に選んでおくつなぐ列（guesses の番号。1 列で決まらなければ 2 列）
+    pub suggested: Vec<usize>,
 }
+
+/// 2 列以上でつなぐときの、組で合う割合と、右で組が重ならないか（None は調べている）。
+type Combo = (Vec<usize>, Option<(f64, bool)>);
 
 /// 開いている「＋ つなぐ」の窓。
 #[derive(Default)]
@@ -42,13 +47,16 @@ pub(super) struct Linker {
     pub busy: Option<String>,
     pub error: Option<String>,
     pub picked: Option<Picked>,
-    /// 選んだつなぐ列（guesses の番号）
-    pub key: usize,
+    /// 選んだつなぐ列（guesses の番号。2 つ以上なら、全部が同じ行でつなぐ）
+    pub keys: Vec<usize>,
+    /// 2 列以上を選んだときの、組で合う割合と、右で組が重ならないか（裏で調べる。None は調べている）
+    pub combo: Option<Combo>,
 }
 
 impl MainView {
     pub fn open_linker(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.picker = None;
+        self.page_menu = None;
         self.tables_open = false;
         self.linker = Some(Linker { at, ..Linker::default() });
         cx.notify();
@@ -99,14 +107,17 @@ impl MainView {
         l.busy = Some(format!("{} を読んでいます", source.label()));
         l.error = None;
         l.picked = None;
-        l.key = 0;
+        l.keys = vec![];
+        l.combo = None;
         let left = d.table.clone();
         let src = source.clone();
         let task = cx.background_spawn(async move {
             let right = load::load(&src.path, &src.table)?;
-            let guesses = combine::guess_keys(&left, &right);
+            let mut guesses = combine::guess_keys(&left, &right);
+            guesses.truncate(GUESSES);
+            let suggested = combine::suggest_keys(&left, &right, &guesses);
             let fit = combine::append_fit(&left, &right);
-            Ok::<_, String>((Arc::new(right), guesses, fit))
+            Ok::<_, String>((Arc::new(right), guesses, fit, suggested))
         });
         cx.spawn(async move |this, cx| {
             let r = task.await;
@@ -114,14 +125,69 @@ impl MainView {
                 let Some(l) = me.linker.as_mut() else { return };
                 l.busy = None;
                 match r {
-                    Ok((table, guesses, fit)) => l.picked = Some(Picked { source, table, guesses, fit }),
+                    Ok((table, guesses, fit, suggested)) => {
+                        l.keys = suggested.clone();
+                        l.picked = Some(Picked { source, table, guesses, fit, suggested });
+                    }
                     Err(e) => l.error = Some(e),
                 }
+                me.check_combo(cx);
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// つなぐ列を入れる・外す（左か右の列が同じ候補は入れ替える。最後の 1 つは外さない）。
+    fn toggle_key(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(l) = self.linker.as_mut() else { return };
+        let Some(p) = &l.picked else { return };
+        if l.keys.contains(&i) {
+            if l.keys.len() > 1 {
+                l.keys.retain(|&k| k != i);
+            }
+        } else if let Some(g) = p.guesses.get(i) {
+            l.keys.retain(|&k| p.guesses[k].left != g.left && p.guesses[k].right != g.right);
+            l.keys.push(i);
+            l.keys.sort_unstable();
+        }
+        self.check_combo(cx);
+        cx.notify();
+    }
+
+    /// 2 列以上を選んでいれば、組で合う割合を裏で調べる（選び直したら、古い答えは捨てる）。
+    fn check_combo(&mut self, cx: &mut Context<Self>) {
+        let Some(left) = state(cx).read(cx).data.as_ref().map(|d| d.table.clone()) else { return };
+        let Some(l) = self.linker.as_mut() else { return };
+        let Some(p) = &l.picked else { return };
+        if l.keys.len() < 2 {
+            l.combo = None;
+            return;
+        }
+        if l.combo.as_ref().is_some_and(|(k, _)| *k == l.keys) {
+            return;
+        }
+        let keys = l.keys.clone();
+        let pairs: Vec<(String, String)> = keys.iter().map(|&k| (p.guesses[k].left.clone(), p.guesses[k].right.clone())).collect();
+        let right = p.table.clone();
+        l.combo = Some((keys.clone(), None));
+        let task = cx.background_spawn(async move {
+            let refs: Vec<(&str, &str)> = pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            combine::key_fit(&left, &right, &refs)
+        });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |me, cx| {
+                if let Some(l) = me.linker.as_mut()
+                    && l.keys == keys
+                {
+                    l.combo = Some((keys, r));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn commit_link(&mut self, link: Link, cx: &mut Context<Self>) {
@@ -159,7 +225,7 @@ impl MainView {
         let status = l.busy.clone().map(|t| div().px(u(14.)).py(u(10.)).text_size(u(fs::SM)).text_color(c(pal::SUB)).child(t));
         let error = l.error.clone().map(|e| div().px(u(14.)).py(u(8.)).text_size(u(fs::SM)).text_color(c(pal::BAD)).child(e));
         let body = match &l.picked {
-            Some(p) => self.how_to_link(d, p, l.key, cx).into_any_element(),
+            Some(p) => self.how_to_link(d, p, l, cx).into_any_element(),
             None => self.table_list(d, b, l, cx).into_any_element(),
         };
         Some(floating(popover("linker", WIDTH).child(head).children(status).children(error).child(body), l.at))
@@ -234,20 +300,20 @@ impl MainView {
     }
 
     /// つなぎ方（横・縦）。向く方を上に、おすすめの印をつける。
-    fn how_to_link(&self, d: &Data, p: &Picked, key: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn how_to_link(&self, d: &Data, p: &Picked, l: &Linker, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let join_ok = !p.guesses.is_empty();
         let append_first = p.fit >= 0.8 && p.guesses.first().is_none_or(|g| g.overlap < 0.99 || p.fit >= 0.99);
-        let join = self.join_card(d, p, key, !append_first && join_ok, cx).into_any_element();
+        let join = self.join_card(d, p, l, !append_first && join_ok, cx).into_any_element();
         let append = append_card(d, p, append_first, cx).into_any_element();
         let (a, b) = if append_first { (append, join) } else { (join, append) };
         div().id("link-how").flex().flex_col().gap(u(10.)).px(u(14.)).pb(u(14.)).max_h(u(520.)).overflow_y_scroll().child(a).child(b)
     }
 
-    fn join_card(&self, d: &Data, p: &Picked, key: usize, best: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let guesses: Vec<KeyGuess> = p.guesses.iter().take(GUESSES).cloned().collect();
-        let chosen = guesses.get(key).cloned();
-        let rows = guesses.iter().enumerate().map(|(i, g)| {
-            let on = i == key;
+    fn join_card(&self, d: &Data, p: &Picked, l: &Linker, best: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let keys = &l.keys;
+        let multi = keys.len() > 1;
+        let rows = p.guesses.iter().enumerate().map(|(i, g)| {
+            let on = keys.contains(&i);
             let words = if g.left == g.right { g.left.clone() } else { format!("{} ＝ {}", g.left, g.right) };
             div()
                 .id(("link-key", i))
@@ -261,18 +327,21 @@ impl MainView {
                 .when(on, |r| r.bg(c(pal::ACC_SOFT)))
                 .hover(|st| st.bg(c(pal::ACC_SOFT)))
                 .child(div().text_size(u(fs::MD)).text_color(c(if on { pal::ACC } else { pal::REST })).child(if on {
-                    "◉"
+                    "☑"
                 } else {
-                    "○"
+                    "☐"
                 }))
-                .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_size(u(fs::MD)).child(words)).when(!g.unique, |e| {
-                    e.child(
-                        div()
-                            .text_size(u(fs::XS))
-                            .text_color(c(pal::PICK_INK))
-                            .child(format!("{} の中で値が重なります（最初の行を使う）", p.source.table)),
-                    )
-                }))
+                .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_size(u(fs::MD)).child(words)).when(
+                    !g.unique && !multi,
+                    |e| {
+                        e.child(
+                            div()
+                                .text_size(u(fs::XS))
+                                .text_color(c(pal::PICK_INK))
+                                .child(format!("{} の中で値が重なります（最初の行を使う）", p.source.table)),
+                        )
+                    },
+                ))
                 .child(
                     div()
                         .flex_none()
@@ -280,26 +349,44 @@ impl MainView {
                         .text_color(c(pal::SUB))
                         .child(format!("{}% 合う", (g.overlap * 100.0).round() as i64)),
                 )
-                .on_click(cx.listener(move |me, _, _, cx| {
-                    if let Some(l) = me.linker.as_mut() {
-                        l.key = i;
-                    }
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |me, _, _, cx| me.toggle_key(i, cx)))
         });
-        let adds: Vec<String> = chosen
-            .as_ref()
-            .map(|g| p.table.columns.iter().filter(|c| c.name != g.right).map(|c| c.name.clone()).collect())
-            .unwrap_or_default();
-        let add_words = if adds.is_empty() { String::new() } else { format!("足す列: {}", list(&adds)) };
-        let link = chosen.map(|g| Link::Join { source: p.source.clone(), left: g.left, right: g.right });
+        let chosen: Vec<&KeyGuess> = keys.iter().filter_map(|&k| p.guesses.get(k)).collect();
+        let pairs: Vec<(String, String)> = chosen.iter().map(|g| (g.left.clone(), g.right.clone())).collect();
+        // 2 列以上: 組で合う割合と、組で 1 行に決まるか
+        let combo = multi.then(|| {
+            let what = combine::key_words(&pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>());
+            let (text, tone) = match l.combo.as_ref().filter(|(k, _)| k == keys).and_then(|(_, r)| *r) {
+                None => (format!("{what} の組で調べています…"), pal::SUB),
+                Some((fit, true)) => (format!("{what} の組で {}% 合う · 1 行に決まります", (fit * 100.0).round() as i64), pal::OK),
+                Some((fit, false)) => (
+                    format!(
+                        "{what} の組で {}% 合う · {} の中でまだ重なります（最初の行を使う）",
+                        (fit * 100.0).round() as i64,
+                        p.source.table
+                    ),
+                    pal::PICK_INK,
+                ),
+            };
+            div().px(u(10.)).text_size(u(fs::SM)).text_color(c(tone)).child(text)
+        });
+        let adds: Vec<String> =
+            p.table.columns.iter().filter(|c| !pairs.iter().any(|(_, r)| *r == c.name)).map(|c| c.name.clone()).collect();
+        let add_words = if adds.is_empty() || pairs.is_empty() { String::new() } else { format!("足す列: {}", list(&adds)) };
+        let link = (!pairs.is_empty()).then(|| Link::join(p.source.clone(), pairs));
+        let suggested_two = p.suggested.len() > 1;
         card(
             "横につなぐ（列を足す）",
             format!("{} の行ごとに、同じ値の行を {} から探して列を足します。行の数は変わりません。", d.base.name, p.source.table),
             best,
         )
-        .child(heading("つなぐ列"))
+        .child(heading(if suggested_two {
+            "つなぐ列（1 列では決まらないので、2 列を選んであります）"
+        } else {
+            "つなぐ列（2 つ以上選ぶと、全部が同じ行でつなぎます）"
+        }))
         .children(rows)
+        .children(combo)
         .when(link.is_none(), |e| {
             e.child(
                 div().text_size(u(fs::SM)).text_color(c(pal::FAINT)).child("同じ値を持つ列が見つかりません（文字・整数の列でつなぎます）"),

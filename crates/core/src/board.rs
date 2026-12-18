@@ -174,10 +174,17 @@ pub struct Panel {
     /// 升の上の置き場所（無ければ settle で決める）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Rect>,
+    /// 置いてあるページ（0 から）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub page: u16,
 }
 
 fn default_top() -> usize {
     10
+}
+
+fn is_zero(n: &u16) -> bool {
+    *n == 0
 }
 
 impl Panel {
@@ -194,6 +201,7 @@ impl Panel {
             filters: vec![],
             size: view.default_size(),
             at: None,
+            page: 0,
         }
     }
 
@@ -231,6 +239,12 @@ pub struct Board {
     #[serde(default)]
     pub slicers: Vec<Filter>,
     pub panels: Vec<Panel>,
+    /// ページの名前（空の名前は「ページ 1」のように番号で呼ぶ。空の並びは 1 ページだけ）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<String>,
+    /// 今見ているページ（0 から）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub page: u16,
 }
 
 impl Board {
@@ -246,51 +260,182 @@ impl Board {
         self.panels.iter_mut().find(|p| p.id == id)
     }
 
-    /// 置き場所の無いパネルに置き場所を決め、上へ寄せる（ボードを変えたら毎回）。
-    /// どれも置き場所を持たない（古いボード・作ったばかり）なら、並びの順に詰めた形をそのまま移す。
-    pub fn settle(&mut self) {
-        if self.panels.iter().all(|p| p.at.is_none()) {
-            let cells = flow(&self.panels.iter().map(|p| p.size).collect::<Vec<_>>(), 12);
-            for (p, c) in self.panels.iter_mut().zip(cells) {
-                p.at = Some(layout::from_legacy(c.x, c.y, c.w, c.h));
+    /// ページの数（1 以上）。
+    pub fn page_count(&self) -> u16 {
+        self.pages.len().max(1) as u16
+    }
+
+    /// ページの名前（決めていなければ「ページ 2」）。
+    pub fn page_name(&self, page: u16) -> String {
+        match self.pages.get(page as usize).map(|n| n.trim()) {
+            Some(n) if !n.is_empty() => n.to_string(),
+            _ => format!("ページ {}", page + 1),
+        }
+    }
+
+    /// そのページのパネル（並びの順）。
+    pub fn on_page(&self, page: u16) -> impl Iterator<Item = &Panel> {
+        self.panels.iter().filter(move |p| p.page == page)
+    }
+
+    /// ページを足して、そこへ移る。足したページの番号を返す。
+    pub fn add_page(&mut self) -> u16 {
+        if self.pages.is_empty() {
+            self.pages.push(String::new());
+        }
+        self.pages.push(String::new());
+        self.page = self.page_count() - 1;
+        self.page
+    }
+
+    /// ページの名前を変える（空なら番号で呼ぶ）。
+    pub fn rename_page(&mut self, page: u16, name: &str) {
+        if page >= self.page_count() {
+            return;
+        }
+        if self.pages.is_empty() {
+            self.pages.push(String::new());
+        }
+        // 番号の名前（「ページ 2」）のままなら、名前は決めない（前のページを外したら番号が詰まる）
+        let name = name.trim();
+        let auto = format!("ページ {}", page + 1);
+        self.pages[page as usize] = if name == auto { String::new() } else { name.to_string() };
+        self.tidy_pages();
+    }
+
+    /// ページを隣と入れ替える（by: -1 で左へ、1 で右へ）。見ているページも付いていく。
+    pub fn shift_page(&mut self, page: u16, by: i32) {
+        let to = page as i32 + by;
+        if page >= self.page_count() || to < 0 || to >= self.page_count() as i32 {
+            return;
+        }
+        let to = to as u16;
+        self.pages.swap(page as usize, to as usize);
+        for p in self.panels.iter_mut() {
+            if p.page == page {
+                p.page = to;
+            } else if p.page == to {
+                p.page = page;
             }
         }
-        let mut placed: Vec<Rect> = self.panels.iter().filter_map(|p| p.at).collect();
-        for p in self.panels.iter_mut().filter(|p| p.at.is_none()) {
-            let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
-            let r = layout::first_fit(&placed, s.w, s.h);
-            p.at = Some(r);
-            placed.push(r);
+        if self.page == page {
+            self.page = to;
+        } else if self.page == to {
+            self.page = page;
         }
+    }
+
+    /// ページを、そこのパネルごと外す（最後の 1 ページは外さない）。外したら true。
+    pub fn remove_page(&mut self, page: u16) -> bool {
+        if self.page_count() <= 1 || page >= self.page_count() {
+            return false;
+        }
+        self.panels.retain(|p| p.page != page);
+        for p in self.panels.iter_mut().filter(|p| p.page > page) {
+            p.page -= 1;
+        }
+        self.pages.remove(page as usize);
+        if self.page > page || self.page >= self.page_count() {
+            self.page = self.page.saturating_sub(1);
+        }
+        self.tidy_pages();
+        true
+    }
+
+    /// パネルをほかのページへ移す（移した先の空いた所に入る）。
+    pub fn move_to_page(&mut self, id: u64, page: u16) {
+        if page >= self.page_count() {
+            return;
+        }
+        if let Some(p) = self.panel_mut(id)
+            && p.page != page
+        {
+            p.page = page;
+            p.at = None;
+        }
+    }
+
+    /// 1 ページだけで名前も無ければ、ファイルに書かない（前の版と同じファイル）。
+    fn tidy_pages(&mut self) {
+        if self.pages.len() == 1 && self.pages[0].is_empty() {
+            self.pages.clear();
+        }
+    }
+
+    /// そのページのパネルの番号（並びの順）。
+    fn indices(&self, page: u16) -> Vec<usize> {
+        (0..self.panels.len()).filter(|&i| self.panels[i].page == page).collect()
+    }
+
+    /// 置き場所の無いパネルに置き場所を決め、ページごとに上へ寄せる（ボードを変えたら毎回）。
+    /// ページのどれも置き場所を持たない（古いボード・作ったばかり）なら、並びの順に詰めた形をそのまま移す。
+    pub fn settle(&mut self) {
+        let last = self.page_count() - 1;
+        self.page = self.page.min(last);
         for p in self.panels.iter_mut() {
+            p.page = p.page.min(last);
+        }
+        for page in 0..=last {
+            self.settle_page(page);
+        }
+    }
+
+    fn settle_page(&mut self, page: u16) {
+        let idx = self.indices(page);
+        if idx.iter().all(|&i| self.panels[i].at.is_none()) {
+            let cells = flow(&idx.iter().map(|&i| self.panels[i].size).collect::<Vec<_>>(), 12);
+            for (&i, c) in idx.iter().zip(cells) {
+                self.panels[i].at = Some(layout::from_legacy(c.x, c.y, c.w, c.h));
+            }
+        }
+        let mut placed: Vec<Rect> = idx.iter().filter_map(|&i| self.panels[i].at).collect();
+        for &i in &idx {
+            let p = &mut self.panels[i];
+            if p.at.is_none() {
+                let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
+                let r = layout::first_fit(&placed, s.w, s.h);
+                p.at = Some(r);
+                placed.push(r);
+            }
             p.at = p.at.map(|r| r.fit(p.view.min_size()));
         }
-        let mut rects = self.rects();
+        let mut rects: Vec<Rect> = idx.iter().map(|&i| self.rect(i)).collect();
         layout::compact(&mut rects, None);
-        self.set_rects(&rects);
-    }
-
-    /// パネルの置き場所（並びの順。settle の後なら全部ある）。
-    pub fn rects(&self) -> Vec<Rect> {
-        self.panels.iter().map(|p| p.at.unwrap_or(Rect { x: 0, y: 0, w: layout::COLS, h: 1 })).collect()
-    }
-
-    fn set_rects(&mut self, rects: &[Rect]) {
-        for (p, r) in self.panels.iter_mut().zip(rects) {
-            p.at = Some(*r);
+        for (&i, r) in idx.iter().zip(rects) {
+            self.panels[i].at = Some(r);
         }
+    }
+
+    fn rect(&self, i: usize) -> Rect {
+        self.panels[i].at.unwrap_or(Rect { x: 0, y: 0, w: layout::COLS, h: 1 })
+    }
+
+    /// パネルの置き場所（並びの順。ページはパネルごとに違う。settle の後なら全部ある）。
+    pub fn rects(&self) -> Vec<Rect> {
+        (0..self.panels.len()).map(|i| self.rect(i)).collect()
     }
 
     /// パネルを target へ動かした（大きさを変えた）ときの、全部の置き場所（落とす前に見せる形）。
+    /// 動くのは同じページのパネルだけ。
     pub fn preview(&self, id: u64, target: Rect) -> Vec<Rect> {
-        let Some(i) = self.panels.iter().position(|p| p.id == id) else { return self.rects() };
-        layout::arrange(&self.rects(), i, target.fit(self.panels[i].view.min_size()))
+        let mut all = self.rects();
+        let Some(i) = self.panels.iter().position(|p| p.id == id) else { return all };
+        let idx = self.indices(self.panels[i].page);
+        let me = idx.iter().position(|&j| j == i).unwrap_or(0);
+        let sub: Vec<Rect> = idx.iter().map(|&j| all[j]).collect();
+        let moved = layout::arrange(&sub, me, target.fit(self.panels[i].view.min_size()));
+        for (&j, r) in idx.iter().zip(moved) {
+            all[j] = r;
+        }
+        all
     }
 
     /// パネルを target へ動かす（大きさを変える）。当たったパネルは下へ押され、全部が上へ寄る。
     pub fn place(&mut self, id: u64, target: Rect) {
         let rects = self.preview(id, target);
-        self.set_rects(&rects);
+        for (p, r) in self.panels.iter_mut().zip(rects) {
+            p.at = Some(r);
+        }
     }
 
     /// パネルを写して、すぐ下に置く（下の物は押し下げる）。新しい番号を返す。
@@ -494,6 +639,8 @@ mod tests {
             period: Period::All,
             slicers: vec![],
             panels: vec![],
+            pages: vec![],
+            page: 0,
         };
         b.toggle_value("設備", "CR1");
         b.toggle_value("設備", "SL2");
@@ -514,12 +661,72 @@ mod tests {
         use crate::combine::Link;
         let mut b = sample_board();
         let src = SourceRef { path: "a.sqlite3".into(), table: "マスタ".into() };
-        b.links = vec![Link::Join { source: src.clone(), left: "設備".into(), right: "設備".into() }, Link::Append { source: src }];
+        b.links = vec![
+            Link::join(src.clone(), vec![("設備".into(), "設備".into()), ("工程".into(), "工程".into())]),
+            Link::Append { source: src },
+        ];
         let j = serde_json::to_string(&b).unwrap();
         assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
         b.links.clear();
         let j = serde_json::to_string(&b).unwrap();
         assert!(!j.contains("links"), "つないでいなければ書かない（前の版と同じファイル）");
         assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
+    }
+
+    /// ページごとに置き場所を持ち、ほかのページのパネルは動かない。
+    #[test]
+    fn pages_keep_their_own_layout() {
+        let mut b = sample_board();
+        b.settle();
+        let first = b.rects();
+        let n = b.panels.len();
+        assert_eq!((b.page_count(), b.page_name(0)), (1, "ページ 1".to_string()));
+        // ページを足すと、そこへ移る。足したパネルはそのページの左上
+        assert_eq!(b.add_page(), 1);
+        let id = b.next_panel_id();
+        let mut p = Panel::new(id, View::Kpi, Measure::count());
+        p.page = b.page;
+        b.panels.push(p);
+        b.settle();
+        let r = b.panel(id).unwrap().at.unwrap();
+        assert_eq!((r.x, r.y), (0, 0), "空のページの左上");
+        assert_eq!(&b.rects()[..n], &first[..], "前のページは動かない");
+        // 2 ページ目で動かしても、1 ページ目は動かない
+        b.place(id, Rect { x: 0, y: 0, w: 24, h: 4 });
+        assert_eq!(&b.rects()[..n], &first[..]);
+        assert_eq!(b.on_page(1).count(), 1);
+        // パネルを 2 ページ目へ移すと、空いた所に入る
+        let moved = b.panels[0].id;
+        b.move_to_page(moved, 1);
+        b.settle();
+        let a = b.panel(moved).unwrap().at.unwrap();
+        assert!(a.y >= 4, "先にあるパネルと重ならない: {a:?}");
+        assert_eq!(b.on_page(0).count(), n - 1);
+        // 名前は残り、読み直しても同じ
+        b.rename_page(1, "  品質  ");
+        assert_eq!(b.page_name(1), "品質");
+        // 並べ替えると、パネルも見ているページも付いていく
+        b.shift_page(1, -1);
+        assert_eq!((b.page_name(0), b.page, b.on_page(0).count()), ("品質".to_string(), 0, 2));
+        b.shift_page(0, 1);
+        assert_eq!((b.page_name(1), b.page, b.on_page(1).count()), ("品質".to_string(), 1, 2));
+        b.shift_page(1, 1);
+        assert_eq!(b.page, 1, "端より先へは動かない");
+        b.rename_page(0, "ページ 1");
+        assert!(b.pages[0].is_empty(), "番号の名前は決めない");
+        let j = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
+        // ページを外すと、そこのパネルも外れ、後ろのページは前へ詰まる
+        b.add_page();
+        b.panels.push(Panel { page: 2, ..Panel::new(b.next_panel_id(), View::Kpi, Measure::count()) });
+        assert!(b.remove_page(1));
+        b.settle();
+        assert_eq!(b.page_count(), 2);
+        assert_eq!(b.on_page(1).count(), 1, "3 ページ目にあった物が 2 ページ目に");
+        assert_eq!(b.page, 1);
+        assert!(b.remove_page(1));
+        assert!(!b.remove_page(0), "最後の 1 ページは外さない");
+        let j = serde_json::to_string(&b).unwrap();
+        assert!(!j.contains("pages") && !j.contains(r#""page""#), "1 ページなら前の版と同じファイル: {j}");
     }
 }

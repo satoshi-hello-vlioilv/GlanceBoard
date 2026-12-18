@@ -153,6 +153,14 @@ pub fn write_sqlite(path: &Path, n: usize, end: i64) -> Result<(), String> {
         tx.execute("INSERT INTO \"設備マスタ\" VALUES (?,?,?)", rusqlite::params![name, step, 8.0 + i as f64 * 1.5])
             .map_err(|e| e.to_string())?;
     }
+    // 設備と合金の組ごとの目標（設備だけ・合金だけでは 1 行に決まらない。2 列でつなぐ見本）
+    tx.execute_batch("CREATE TABLE \"合金別の目標\" (\"設備\" TEXT, \"合金\" TEXT, \"目標良品率\" REAL);").map_err(|e| e.to_string())?;
+    for (i, (name, _, _)) in LINES.iter().enumerate() {
+        for (k, alloy) in ALLOYS.iter().enumerate() {
+            let goal = 0.86 + ((i * 3 + k * 5) % 9) as f64 * 0.01;
+            tx.execute("INSERT INTO \"合金別の目標\" VALUES (?,?,?)", rusqlite::params![name, alloy, goal]).map_err(|e| e.to_string())?;
+        }
+    }
     tx.commit().map_err(|e| e.to_string())
 }
 

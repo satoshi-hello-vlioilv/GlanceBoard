@@ -219,16 +219,16 @@ pub fn eval(t: &Table, b: &Board) -> BoardOut {
     out.rows = base.len();
     // 項目ごとの横棒は、自分の列の絞り込みを外して数える（押した棒のほかも見え、続けて押せる。押した棒は画面が琥珀で示す）
     let mut own: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
-    for g in b.panels.iter().filter(|p| p.view == View::Bar).filter_map(|p| p.group.as_deref()) {
+    for g in b.on_page(b.page).filter(|p| p.view == View::Bar).filter_map(|p| p.group.as_deref()) {
         if !own.contains_key(g) && slicers.iter().any(|f| f.column == g) {
             let mut f: Vec<Filter> = slicers.iter().filter(|f| f.column != g).cloned().collect();
             f.extend(period_filter(b, out.range));
             own.insert(g, query::select(t, &f).unwrap_or_default());
         }
     }
+    // 数えるのは見ているページのパネルだけ（ページを増やしても遅くならない）
     out.panels = b
-        .panels
-        .iter()
+        .on_page(b.page)
         .map(|p| {
             let rows = p.group.as_deref().filter(|_| p.view == View::Bar).and_then(|g| own.get(g)).unwrap_or(&base);
             let cx = Ctx { prev: prev_rows.as_deref(), range: out.range, latest: out.latest };
@@ -328,5 +328,23 @@ mod tests {
         let t = crate::sample::table(1000, parse("2026-10-02 12:00").unwrap());
         assert!(is_ratio(&t, &Measure::of(Agg::Mean, "良品")));
         assert!(!is_ratio(&t, &Measure::of(Agg::Mean, "重量kg")));
+    }
+
+    /// 数えるのは見ているページのパネルだけ（ページを増やしても遅くならない）。
+    #[test]
+    fn only_the_shown_page_is_counted() {
+        let t = crate::sample::table(1000, parse("2026-10-02 12:00").unwrap());
+        let mut b = board(&t);
+        let all = b.panels.len();
+        b.add_page();
+        let moved = b.panels[0].id;
+        b.move_to_page(moved, 1);
+        b.settle();
+        let o = eval(&t, &b);
+        assert_eq!(o.panels.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![moved]);
+        b.page = 0;
+        let o = eval(&t, &b);
+        assert_eq!(o.panels.len(), all - 1);
+        assert!(o.panels.iter().all(|(id, _)| *id != moved));
     }
 }
