@@ -305,6 +305,9 @@ pub struct Series {
     /// 上位に入らなかった項目の数と、足し合わせた値（足せる数え方のときだけ）
     pub rest: Option<(usize, Option<f64>)>,
     pub bucket: Option<Bucket>,
+    /// 最後の区切りが途中まで（データの最新の時刻がその区切りの途中）なら、その時刻。
+    /// 画面は最後の区切りを淡く描き、「〜まで」と添える（途中の小さな値を「落ちた」と読ませない）。
+    pub through: Option<i64>,
 }
 
 /// 項目でまとめる（値の大きい順に top 件。残りは rest）。

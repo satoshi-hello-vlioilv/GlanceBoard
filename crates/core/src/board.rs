@@ -61,9 +61,13 @@ impl Period {
     }
 
     /// 同じ長さの、すぐ前の期間（前と比べる札）。
+    /// データが期間の終わりより手前で終わっている（最新の日がまだ途中）なら、前の期間も同じ所までにそろえる。
+    /// そろえないと、前の期間だけ丸ごと数えることになり、どの数も下がって見える。
     pub fn previous(&self, latest: Option<i64>) -> Option<(i64, i64)> {
-        let (a, b) = self.range(latest)?;
-        Some((a - (b - a), a))
+        let (a, z) = self.range(latest)?;
+        let len = z - a;
+        let end = latest.map_or(z, |l| (l + 1).clamp(a, z));
+        Some((a - len, end - len))
     }
 }
 
@@ -305,10 +309,26 @@ mod tests {
         let latest = parse("2026-10-02 14:05").unwrap();
         let p = Period::Last { days: 7 };
         assert_eq!(p.range(Some(latest)), Some((parse("2026-09-26").unwrap(), parse("2026-10-03").unwrap())));
-        assert_eq!(p.previous(Some(latest)), Some((parse("2026-09-19").unwrap(), parse("2026-09-26").unwrap())));
         assert_eq!(Period::All.range(Some(latest)), None);
         assert_eq!(p.range(None), None, "日時の列が無ければ期間で絞らない");
         assert_eq!(Period::Last { days: 1 }.label(), "最新の日");
+    }
+
+    /// 最新の日がまだ途中（14:05 まで）なら、前の期間も同じ所（7 日前の 14:05）までと比べる。
+    /// 丸 1 日ぶん多い前の期間と比べると、どの数も下がって見えてしまう。
+    #[test]
+    fn previous_period_stops_at_the_same_point_as_the_latest_data() {
+        let latest = parse("2026-10-02 14:05").unwrap();
+        let p = Period::Last { days: 7 };
+        let (a, z) = p.previous(Some(latest)).unwrap();
+        assert_eq!(a, parse("2026-09-19").unwrap());
+        assert_eq!(z, parse("2026-09-25 14:05").unwrap() + 1, "前の期間の終わりは、最新の時刻の 7 日前（を含む）");
+        // 決めた範囲がデータより先まであるときも同じ
+        let r = Period::Range { from: parse("2026-09-30").unwrap(), to: parse("2026-10-05").unwrap() };
+        assert_eq!(r.previous(Some(latest)), Some((parse("2026-09-25").unwrap(), parse("2026-09-27 14:05").unwrap() + 1)));
+        // データが範囲の後ろまであれば、そのまま同じ長さ
+        let r = Period::Range { from: parse("2026-09-01").unwrap(), to: parse("2026-09-08").unwrap() };
+        assert_eq!(r.previous(Some(latest)), Some((parse("2026-08-25").unwrap(), parse("2026-09-01").unwrap())));
     }
 
     #[test]
