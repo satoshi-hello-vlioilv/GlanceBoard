@@ -123,6 +123,8 @@ pub fn auto_board(source: &SourceRef, t: &Table, stats: &[ColumnStat]) -> Board 
         period,
         slicers: vec![],
         panels,
+        pages: vec![],
+        page: 0,
     };
     b.settle();
     fit_bars(&mut b, stats);

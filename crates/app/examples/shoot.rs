@@ -44,19 +44,40 @@ fn open_filter(window: &mut Window, cx: &mut gpui::App, column: Option<&str>) {
     v.update(cx, |me, cx| me.open_picker(column.map(str::to_string), cx));
 }
 
-/// 見本のファイルの、ほかの表（設備マスタ）。
-fn master(cx: &gpui::App) -> gb_core::board::SourceRef {
+/// 見本のファイルの、ほかの表（設備マスタ・合金別の目標）。
+fn other(cx: &gpui::App, table: &str) -> gb_core::board::SourceRef {
     let path = state(cx).read(cx).data.as_ref().expect("データがありません").source.path.clone();
-    gb_core::board::SourceRef { path, table: "設備マスタ".into() }
+    gb_core::board::SourceRef { path, table: table.into() }
 }
 
-fn linker(window: &mut Window, cx: &mut gpui::App, pick: bool) {
+fn master(cx: &gpui::App) -> gb_core::board::SourceRef {
+    other(cx, "設備マスタ")
+}
+
+fn linker(window: &mut Window, cx: &mut gpui::App, pick: Option<&str>) {
     let v = gb_ui::main_view(window, cx).expect("本体がありません");
-    let s = pick.then(|| master(cx));
+    let s = pick.map(|t| other(cx, t));
     v.update(cx, |me, cx| {
         me.open_linker(None, cx);
         if let Some(s) = s {
             me.pick_table(s, cx);
+        }
+    });
+}
+
+/// ページを 2 つにする（「概要」と「品質」。品質には横棒と推移を移して、品質を見ている所）。
+fn two_pages(cx: &mut gpui::App) {
+    state(cx).update(cx, |s, cx| {
+        s.rename_page(0, "概要", cx);
+        s.add_page(cx);
+        s.rename_page(1, "品質", cx);
+        let ids: Vec<u64> = s
+            .board
+            .as_ref()
+            .map(|b| b.panels.iter().filter(|p| p.view != gb_core::board::View::Kpi).take(2).map(|p| p.id).collect())
+            .unwrap_or_default();
+        for id in ids {
+            s.move_panel_to_page(id, 1, cx);
         }
     });
 }
@@ -83,7 +104,7 @@ fn scenes() -> Vec<Scene> {
             Some(|window, cx| {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
                 let at = |x: f32, y: f32| point(px(x), px(y));
-                let (x0, y0) = (272.0 + 60.0, 128.0 + 22.0);
+                let (x0, y0) = (272.0 + 60.0, 128.0 + 42.0 + 22.0);
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
                         button: MouseButton::Left,
@@ -112,20 +133,36 @@ fn scenes() -> Vec<Scene> {
         // 「＋ 絞る」: 数の列は下限・上限を打つ
         ("range", true, Some(|window, cx| open_filter(window, cx, Some("重量kg")))),
         // 「＋ つなぐ」: どの表をつなぐか
-        ("linker", true, Some(|window, cx| linker(window, cx, false))),
+        ("linker", true, Some(|window, cx| linker(window, cx, None))),
         // 「＋ つなぐ」: 設備マスタを選んだ（つなぐ列を当てて、横・縦のどちらが向くかを出す）
-        ("linkhow", true, Some(|window, cx| linker(window, cx, true))),
+        ("linkhow", true, Some(|window, cx| linker(window, cx, Some("設備マスタ")))),
         // 設備マスタを 設備 で横につないだ後（左の欄が表ごとに分かれ、足した列でも絞れる）
+        // 「＋ つなぐ」: 合金別の目標（設備だけでは決まらないので、設備と合金の 2 列を選んでおく）
+        ("linktwo", true, Some(|window, cx| linker(window, cx, Some("合金別の目標")))),
         (
             "linked",
             true,
             Some(|_, cx| {
                 let src = master(cx);
                 let t = gb_core::load::load(&src.path, &src.table).expect("設備マスタを読めません");
-                let link = gb_core::combine::Link::Join { source: src, left: "設備".into(), right: "設備".into() };
+                let link = gb_core::combine::Link::join(src, vec![("設備".into(), "設備".into())]);
                 state(cx).update(cx, |s, cx| s.add_link(link, Arc::new(t), cx));
             }),
         ),
+        // ページを 2 つにして、2 つ目（品質）を見ている
+        ("pages", true, Some(|_, cx| two_pages(cx))),
+        // ページの窓（名前・並べ替え・外す）
+        (
+            "pagemenu",
+            true,
+            Some(|window, cx| {
+                two_pages(cx);
+                let v = gb_ui::main_view(window, cx).expect("本体がありません");
+                v.update(cx, |me, cx| me.open_page_menu(1, Some(gpui::point(px(420.), px(150.))), cx));
+            }),
+        ),
+        // 足したばかりの空のページ（何をすればよいかの手がかり）
+        ("emptypage", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.add_page(cx)))),
         (
             "editor",
             true,

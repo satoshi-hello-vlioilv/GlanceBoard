@@ -7,6 +7,7 @@ pub mod charts;
 pub mod editor;
 mod grid;
 mod link;
+mod pages;
 pub mod panel;
 mod picker;
 pub mod splash;
@@ -27,7 +28,13 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use std::sync::Arc;
 
-actions!(gb, [OpenFile, Reload, AddPanel, AddFilter, CloseTop, MoveLeft, MoveRight, MoveUp, MoveDown, Wider, Narrower, Taller, Shorter]);
+actions!(
+    gb,
+    [
+        OpenFile, Reload, AddPanel, AddFilter, CloseTop, MoveLeft, MoveRight, MoveUp, MoveDown, Wider, Narrower, Taller, Shorter, PrevPage,
+        NextPage
+    ]
+);
 
 const CONTEXT: &str = "GbMain";
 
@@ -39,6 +46,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", AddPanel, Some(CONTEXT)),
         KeyBinding::new("ctrl-f", AddFilter, Some(CONTEXT)),
         KeyBinding::new("escape", CloseTop, Some(CONTEXT)),
+        KeyBinding::new("ctrl-pageup", PrevPage, Some(CONTEXT)),
+        KeyBinding::new("ctrl-pagedown", NextPage, Some(CONTEXT)),
         // 組んでいるパネルを動かす・大きさを変える
         KeyBinding::new("left", MoveLeft, Some(CONTEXT)),
         KeyBinding::new("right", MoveRight, Some(CONTEXT)),
@@ -159,12 +168,16 @@ pub struct MainView {
     picker: Option<picker::Picker>,
     /// 「＋ つなぐ」の窓
     linker: Option<link::Linker>,
+    /// ページの窓と、その名前の欄
+    page_menu: Option<pages::PageMenu>,
+    page_title: Entity<InputState>,
     find: Entity<InputState>,
     lo: Entity<InputState>,
     hi: Entity<InputState>,
     /// 字の欄を空にする・指を置く（窓のある所でしかできないので、次に描くときに）
     pending_clear: bool,
     pending_focus: bool,
+    pending_page: bool,
 }
 
 impl MainView {
@@ -201,6 +214,24 @@ impl MainView {
             })
             .detach();
         }
+        let page_title = cx.new(|cx| InputState::new(window, cx).placeholder("例: 品質"));
+        cx.subscribe(&page_title, |me: &mut MainView, input, e: &InputEvent, cx| match e {
+            InputEvent::Change => {
+                let Some(page) = me.page_menu.as_ref().map(|m| m.page) else { return };
+                let v = input.read(cx).value().to_string();
+                state(cx).update(cx, |s, cx| {
+                    if s.board.as_ref().is_some_and(|b| b.page_name(page) != v.trim() && !v.trim().is_empty()) {
+                        s.rename_page(page, &v, cx)
+                    }
+                });
+            }
+            InputEvent::PressEnter { .. } => {
+                me.page_menu = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         MainView {
@@ -212,11 +243,14 @@ impl MainView {
             live: None,
             picker: None,
             linker: None,
+            page_menu: None,
+            page_title,
             find,
             lo,
             hi,
             pending_clear: false,
             pending_focus: false,
+            pending_page: false,
         }
     }
 
@@ -677,8 +711,13 @@ impl Render for MainView {
             .on_action(cx.listener(|_, _: &Narrower, _, cx| nudge(cx, (0, 0, -1, 0))))
             .on_action(cx.listener(|_, _: &Taller, _, cx| nudge(cx, (0, 0, 0, 1))))
             .on_action(cx.listener(|_, _: &Shorter, _, cx| nudge(cx, (0, 0, 0, -1))))
+            .on_action(|_: &PrevPage, _, cx| state(cx).update(cx, |s, cx| s.step_page(-1, cx)))
+            .on_action(|_: &NextPage, _, cx| state(cx).update(cx, |s, cx| s.step_page(1, cx)))
             .on_action(cx.listener(|me, _: &CloseTop, _, cx| {
-                if me.linker.is_some() {
+                if me.page_menu.is_some() {
+                    me.page_menu = None;
+                    cx.notify();
+                } else if me.linker.is_some() {
                     me.linker = None;
                     cx.notify();
                 } else if me.picker.is_some() {
@@ -721,7 +760,18 @@ impl Render for MainView {
             let field = if ranged { &self.lo } else { &self.find };
             field.update(cx, |i, cx| i.focus(window, cx));
         }
+        if std::mem::take(&mut self.pending_page)
+            && let Some(page) = self.page_menu.as_ref().map(|m| m.page)
+        {
+            let name = b.page_name(page);
+            self.page_title.update(cx, |i, cx| {
+                i.set_value(name, window, cx);
+                i.focus(window, cx);
+            });
+        }
         let picker = self.picker_view(&d, &b, cx);
+        let page_menu = self.page_menu_view(&b, cx);
+        let tabs = self.page_tabs(&b, cx);
         let linker = self.linker_view(&d, &b, cx);
         let filterbar = self.filterbar(&b, out.as_deref(), cx);
         let sidebar = self.sidebar(&d, &b, cx);
@@ -731,9 +781,18 @@ impl Render for MainView {
         let grid = self.grid(&b, out.as_ref(), editing, stale, canvas_w, cx);
         root.child(topbar)
             .child(filterbar)
-            .child(div().flex().flex_1().min_h_0().child(sidebar).child(grid).children(ed))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(sidebar)
+                    .child(div().flex().flex_col().flex_1().min_w_0().h_full().child(tabs).child(grid))
+                    .children(ed),
+            )
             .children(menu)
             .children(picker)
+            .children(page_menu)
             .children(linker)
             .children(note)
     }

@@ -21,13 +21,37 @@ pub const ORIGIN: &str = "元の表";
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Link {
-    /// 横につなぐ: 左の列 `left` と、右の表 `source` の列 `right` の値が同じ行
-    Join { source: SourceRef, left: String, right: String },
+    /// 横につなぐ: 左の列 `left` と、右の表 `source` の列 `right` の値が同じ行。
+    /// `more` はほかにも合わせる列の組（設備と合金の両方が同じ行、など。前の版のファイルには無い）
+    Join {
+        source: SourceRef,
+        left: String,
+        right: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        more: Vec<(String, String)>,
+    },
     /// 縦につなぐ
     Append { source: SourceRef },
 }
 
 impl Link {
+    /// 横につなぐ（合わせる列の組を 1 つ以上）。
+    pub fn join(source: SourceRef, keys: Vec<(String, String)>) -> Link {
+        let mut keys = keys.into_iter();
+        let (left, right) = keys.next().unwrap_or_default();
+        Link::Join { source, left, right, more: keys.collect() }
+    }
+
+    /// 合わせる列の組（左・右）。縦につなぐなら空。
+    pub fn keys(&self) -> Vec<(&str, &str)> {
+        match self {
+            Link::Join { left, right, more, .. } => {
+                std::iter::once((left.as_str(), right.as_str())).chain(more.iter().map(|(l, r)| (l.as_str(), r.as_str()))).collect()
+            }
+            Link::Append { .. } => vec![],
+        }
+    }
+
     pub fn source(&self) -> &SourceRef {
         match self {
             Link::Join { source, .. } | Link::Append { source } => source,
@@ -43,8 +67,7 @@ impl Link {
     /// つなぎ方（「設備 で横につないだ」）。
     pub fn how(&self) -> String {
         match self {
-            Link::Join { left, right, .. } if left == right => format!("{left} で横につないだ"),
-            Link::Join { left, right, .. } => format!("{left} ＝ {right} で横につないだ"),
+            Link::Join { .. } => format!("{} で横につないだ", key_words(&self.keys())),
             Link::Append { .. } => "縦につないだ".into(),
         }
     }
@@ -53,6 +76,11 @@ impl Link {
     pub fn label_from(&self, base: &std::path::Path) -> String {
         format!("{} を {}", self.name_from(base), self.how())
     }
+}
+
+/// 合わせる列の言葉（「設備 と 合金」「号機 ＝ 設備」）。
+pub fn key_words(keys: &[(&str, &str)]) -> String {
+    keys.iter().map(|(l, r)| if l == r { l.to_string() } else { format!("{l} ＝ {r}") }).collect::<Vec<_>>().join(" と ")
 }
 
 /// 横につないだ結果の数（知らせに出す）。
@@ -92,7 +120,7 @@ pub fn apply(base: &Table, parts: &[(Link, Arc<Table>)]) -> Combined {
     let mut notes = Vec::with_capacity(parts.len());
     for (i, (link, right)) in parts.iter().enumerate() {
         match link {
-            Link::Join { left, right: rk, source } => match join(&t, right, left, rk) {
+            Link::Join { source, .. } => match join(&t, right, &link.keys()) {
                 Ok((joined, stats, added)) => {
                     t = joined;
                     notes.push((stats.unmatched > 0).then(|| {
@@ -143,10 +171,23 @@ fn key_text(c: &Column, r: usize) -> Option<String> {
 
 /// 右の表の、つなぐ列の値 → 最初の行。同じ値の数も返す。
 fn index_of(c: &Column) -> (HashMap<String, u32>, usize) {
-    let mut m: HashMap<String, u32> = HashMap::with_capacity(c.len().min(1 << 20));
+    index_by(c.len(), |r| key_text(c, r))
+}
+
+/// いくつもの列を合わせるときの、行の値（列の値を区切りの字でつないだ物。どれか空なら None）。
+const SEP: &str = "\u{1f}";
+
+fn composite_text(cols: &[&Column], r: usize) -> Option<String> {
+    let parts: Option<Vec<String>> = cols.iter().map(|c| key_text(c, r)).collect();
+    parts.map(|p| p.join(SEP))
+}
+
+/// 行ごとの値 → 最初の行。同じ値の数も返す。
+fn index_by(n: usize, key: impl Fn(usize) -> Option<String>) -> (HashMap<String, u32>, usize) {
+    let mut m: HashMap<String, u32> = HashMap::with_capacity(n.min(1 << 20));
     let mut dup = std::collections::HashSet::new();
-    for r in 0..c.len() {
-        if let Some(k) = key_text(c, r) {
+    for r in 0..n {
+        if let Some(k) = key(r) {
             match m.entry(k) {
                 std::collections::hash_map::Entry::Occupied(e) => {
                     dup.insert(e.key().clone());
@@ -171,6 +212,55 @@ fn match_rows(left: &Column, index: &HashMap<String, u32>) -> Vec<u32> {
     }
 }
 
+/// 列の行ごとの値の番号と、番号 → 比べる字（文字の列は辞書の番号をそのまま使う。空は NULL）。
+fn tokens(c: &Column) -> (Vec<u32>, Vec<String>) {
+    match &c.data {
+        Data::Text { dict, codes } => (codes.clone(), dict.iter().map(|s| s.trim().to_string()).collect()),
+        _ => {
+            let mut ids: HashMap<String, u32> = HashMap::new();
+            let mut words = vec![];
+            let t = (0..c.len())
+                .map(|r| match key_text(c, r) {
+                    Some(k) => *ids.entry(k).or_insert_with_key(|k| {
+                        words.push(k.clone());
+                        words.len() as u32 - 1
+                    }),
+                    None => NULL,
+                })
+                .collect();
+            (t, words)
+        }
+    }
+}
+
+/// いくつもの列で合わせる: 左の行ごとの、右の行の番号（無ければ NULL）。
+/// 値の組ごとに 1 度だけ字を作って引く（行ごとに字を作らない）。左の値の組の数と、そのうち右にあった数も返す。
+fn match_composite(left: &[&Column], index: &HashMap<String, u32>) -> (Vec<u32>, usize, usize) {
+    let toks: Vec<(Vec<u32>, Vec<String>)> = left.iter().map(|c| tokens(c)).collect();
+    let n = left.first().map_or(0, |c| c.len());
+    let mut memo: HashMap<Box<[u32]>, u32> = HashMap::new();
+    let mut buf = vec![0u32; left.len()];
+    let rows = (0..n)
+        .map(|r| {
+            for (b, (t, _)) in buf.iter_mut().zip(&toks) {
+                *b = t[r];
+            }
+            if buf.contains(&NULL) {
+                return NULL;
+            }
+            if let Some(&v) = memo.get(&buf[..]) {
+                return v;
+            }
+            let key = toks.iter().zip(&buf).map(|((_, w), &i)| w[i as usize].as_str()).collect::<Vec<_>>().join(SEP);
+            let v = index.get(&key).copied().unwrap_or(NULL);
+            memo.insert(buf.clone().into_boxed_slice(), v);
+            v
+        })
+        .collect();
+    let hit = memo.values().filter(|&&v| v != NULL).count();
+    (rows, memo.len(), hit)
+}
+
 /// 列から、行の番号の順に値を集める（NULL は空）。文字の辞書はそのまま使う。
 pub fn take(c: &Column, rows: &[u32]) -> Column {
     fn pick<T: Copy>(v: &[Option<T>], rows: &[u32]) -> Vec<Option<T>> {
@@ -190,16 +280,24 @@ pub fn take(c: &Column, rows: &[u32]) -> Column {
 
 /// 横につなぐ。右のつなぐ列は左と同じ値なので足さない。名前がぶつかる列は「表の名前·列」にする。
 /// 返すのは、つないだ表・数・足した列の名前。
-pub fn join(left: &Table, right: &Table, lk: &str, rk: &str) -> Result<(Table, JoinStats, Vec<String>), String> {
-    let lc = left.need(lk)?;
-    let rc = right.need(rk)?;
-    let (index, duplicates) = index_of(rc);
-    let rows = match_rows(lc, &index);
+pub fn join(left: &Table, right: &Table, keys: &[(&str, &str)]) -> Result<(Table, JoinStats, Vec<String>), String> {
+    if keys.is_empty() {
+        return Err("つなぐ列が決まっていません".into());
+    }
+    let lcs = keys.iter().map(|(l, _)| left.need(l)).collect::<Result<Vec<_>, _>>()?;
+    let rcs = keys.iter().map(|(_, r)| right.need(r)).collect::<Result<Vec<_>, _>>()?;
+    let (rows, duplicates) = if keys.len() == 1 {
+        let (index, duplicates) = index_of(rcs[0]);
+        (match_rows(lcs[0], &index), duplicates)
+    } else {
+        let (index, duplicates) = index_by(right.rows, |r| composite_text(&rcs, r));
+        (match_composite(&lcs, &index).0, duplicates)
+    };
     let matched = rows.iter().filter(|&&r| r != NULL).count();
     let stats = JoinStats { matched, unmatched: rows.len() - matched, duplicates };
     let mut columns = left.columns.clone();
     let mut added = vec![];
-    for c in right.columns.iter().filter(|c| c.name != rk) {
+    for c in right.columns.iter().filter(|c| !keys.iter().any(|(_, r)| *r == c.name)) {
         let mut col = take(c, &rows);
         if columns.iter().any(|x| x.name == col.name) {
             col.name = format!("{}·{}", right.name, c.name);
@@ -431,6 +529,41 @@ pub fn guess_keys(left: &Table, right: &Table) -> Vec<KeyGuess> {
     out
 }
 
+/// いくつもの列で合わせたときの、合う割合（左の値の組のうち右にもある割合）と、右で組が重ならないか。
+pub fn key_fit(left: &Table, right: &Table, keys: &[(&str, &str)]) -> Option<(f64, bool)> {
+    let lcs = keys.iter().map(|(l, _)| left.col(l)).collect::<Option<Vec<_>>>()?;
+    let rcs = keys.iter().map(|(_, r)| right.col(r)).collect::<Option<Vec<_>>>()?;
+    let (index, dup) = index_by(right.rows, |r| composite_text(&rcs, r));
+    if index.is_empty() {
+        return Some((0.0, true));
+    }
+    let (_, combos, hit) = match_composite(&lcs, &index);
+    Some((if combos == 0 { 0.0 } else { hit as f64 / combos as f64 }, dup * 20 <= index.len()))
+}
+
+/// 先に選んでおくつなぐ列（候補の番号）。いちばんの候補が右の表で重なるなら、
+/// 重ならなくなる 2 つ目の列を足す（設備だけでは決まらず、設備と合金で 1 行に決まる表など）。
+pub fn suggest_keys(left: &Table, right: &Table, guesses: &[KeyGuess]) -> Vec<usize> {
+    let Some(first) = guesses.first() else { return vec![] };
+    if first.unique {
+        return vec![0];
+    }
+    let best = guesses
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, g)| g.left != first.left && g.right != first.right && g.overlap >= 0.5)
+        .filter_map(|(i, g)| {
+            let (fit, unique) = key_fit(left, right, &[(&first.left, &first.right), (&g.left, &g.right)])?;
+            (unique && fit > 0.0).then_some((i, fit))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    match best {
+        Some((i, _)) => vec![0, i],
+        None => vec![0],
+    }
+}
+
 /// 列の値の種類（上限まで）。
 fn distinct_keys(c: &Column, cap: usize) -> Vec<String> {
     match &c.data {
@@ -498,7 +631,7 @@ mod tests {
 
     #[test]
     fn joining_adds_the_master_columns_by_key() {
-        let (t, stats, added) = join(&work(), &master(), "設備", "設備").unwrap();
+        let (t, stats, added) = join(&work(), &master(), &[("設備", "設備")]).unwrap();
         assert_eq!(t.rows, 5, "行は増えない（右に同じ値が 2 行あっても最初の 1 行）");
         assert_eq!(added, vec!["設備マスタ·工程", "能力"], "つなぐ列は足さず、名前がぶつかる列は表の名前を付ける");
         assert_eq!(stats, JoinStats { matched: 3, unmatched: 2, duplicates: 1 });
@@ -511,7 +644,7 @@ mod tests {
     fn whole_numbers_join_with_text_keys() {
         let left = Table::new("a", vec![Column::new("号機", Data::Int(vec![Some(1), Some(2), None]))]);
         let right = Table::new("b", vec![text("号機", &[Some(" 2 "), Some("1")]), text("名", &[Some("二"), Some("一")])]);
-        let (t, s, _) = join(&left, &right, "号機", "号機").unwrap();
+        let (t, s, _) = join(&left, &right, &[("号機", "号機")]).unwrap();
         assert_eq!(s.matched, 2);
         let c = t.col("名").unwrap();
         assert_eq!((0..3).map(|r| c.text(r).map(|s| s.to_string())).collect::<Vec<_>>(), vec![Some("一".into()), Some("二".into()), None]);
@@ -545,8 +678,8 @@ mod tests {
     #[test]
     fn apply_groups_columns_by_where_they_came_from() {
         let parts = vec![
-            (Link::Join { source: src("設備マスタ"), left: "設備".into(), right: "設備".into() }, Arc::new(master())),
-            (Link::Join { source: src("無い"), left: "無い列".into(), right: "設備".into() }, Arc::new(master())),
+            (Link::join(src("設備マスタ"), vec![("設備".into(), "設備".into())]), Arc::new(master())),
+            (Link::join(src("無い"), vec![("無い列".into(), "設備".into())]), Arc::new(master())),
         ];
         let c = apply(&work(), &parts);
         assert_eq!(c.groups.len(), 2);
@@ -573,5 +706,65 @@ mod tests {
         assert_eq!((g[0].left.as_str(), g[0].right.as_str()), ("設備", "設備"));
         assert!(g[0].overlap > 0.99);
         assert!(append_fit(&work(), &master()) > 0.5);
+    }
+
+    /// 設備と工程の両方が同じ行でつなぐ（設備だけでは右の行が 1 つに決まらない）。
+    #[test]
+    fn joining_on_two_columns_matches_both() {
+        let keys = [("設備", "設備"), ("工程", "工程")];
+        let (t, stats, added) = join(&work(), &master(), &keys).unwrap();
+        assert_eq!(added, vec!["能力"], "合わせた列はどれも足さない");
+        assert_eq!(stats, JoinStats { matched: 3, unmatched: 2, duplicates: 0 });
+        let cap = t.col("能力").unwrap();
+        assert_eq!((0..5).map(|r| cap.num(r)).collect::<Vec<_>>(), vec![Some(8.0), Some(9.5), Some(8.0), None, None]);
+        // 片方が合わない行はつながない（SL1 でも工程が「ちがう」行は使わない）
+        let mut w = work();
+        w.columns[1] = text("工程", &[Some("ちがう"), Some("冷間圧延"), Some("スリット"), None, None]);
+        let (t, _, _) = join(&w, &master(), &keys).unwrap();
+        assert_eq!(t.col("能力").unwrap().num(0), Some(1.0));
+        // 数の列と文字の列を合わせても、値の字で比べる
+        let left = Table::new("a", vec![Column::new("号機", Data::Int(vec![Some(1), Some(1)])), text("直", &[Some("1直"), Some("2直")])]);
+        let right = Table::new(
+            "b",
+            vec![text("号機", &[Some("1"), Some("1")]), text("直", &[Some("2直"), Some("1直")]), text("班", &[Some("B"), Some("A")])],
+        );
+        let (t, _, _) = join(&left, &right, &[("号機", "号機"), ("直", "直")]).unwrap();
+        let c = t.col("班").unwrap();
+        assert_eq!((c.text(0).map(|s| s.to_string()), c.text(1).map(|s| s.to_string())), (Some("A".into()), Some("B".into())));
+        // 前の版のファイル（more が無い）も読め、1 列なら書かない
+        let link = Link::join(src("設備マスタ"), keys.iter().map(|(l, r)| (l.to_string(), r.to_string())).collect());
+        assert_eq!(link.how(), "設備 と 工程 で横につないだ");
+        let j = serde_json::to_string(&link).unwrap();
+        assert_eq!(serde_json::from_str::<Link>(&j).unwrap(), link);
+        let one = Link::join(src("設備マスタ"), vec![("設備".into(), "設備".into())]);
+        assert!(!serde_json::to_string(&one).unwrap().contains("more"));
+    }
+
+    /// 設備だけでは重なる表には、重ならなくなる 2 つ目の列を先に選んでおく。
+    #[test]
+    fn a_second_key_is_suggested_when_the_first_repeats() {
+        let w = work();
+        // 設備も工程も、それだけでは右の行が 1 つに決まらない（両方で決まる）
+        let m = Table::new(
+            "目標",
+            vec![
+                text("設備", &[Some("SL1"), Some("CR1"), Some("SL1"), Some("CR1")]),
+                text("工程", &[Some("スリット"), Some("冷間圧延"), Some("焼鈍"), Some("スリット")]),
+                Column::new("目標", Data::Float(vec![Some(0.9), Some(0.8), Some(0.7), Some(0.6)])),
+            ],
+        );
+        let g = guess_keys(&w, &m);
+        let keys = suggest_keys(&w, &m, &g);
+        let picked: Vec<(&str, &str)> = keys.iter().map(|&i| (g[i].left.as_str(), g[i].right.as_str())).collect();
+        assert_eq!(picked.len(), 2, "{g:?}");
+        assert!(picked.contains(&("設備", "設備")) && picked.contains(&("工程", "工程")), "{picked:?}");
+        let (fit, unique) = key_fit(&w, &m, &picked).unwrap();
+        assert!(unique);
+        assert!(fit > 0.5 && fit < 1.0, "{fit}");
+        let (t, stats, _) = join(&w, &m, &picked).unwrap();
+        assert_eq!((stats.duplicates, t.col("目標").unwrap().num(1)), (0, Some(0.8)));
+        // 1 列で決まる表には足さない
+        let one = Table::new("設備表", vec![text("設備", &[Some("SL1"), Some("CR1")]), text("名", &[Some("a"), Some("b")])]);
+        assert_eq!(suggest_keys(&w, &one, &guess_keys(&w, &one)), vec![0]);
     }
 }

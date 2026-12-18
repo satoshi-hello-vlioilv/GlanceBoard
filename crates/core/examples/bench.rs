@@ -5,7 +5,7 @@
 //! 見本と同じ形の作り物の表を、行数を変えて作り、次の時間を測る（各 5 回の中央値）。
 //! - 読み込み: Parquet・SQLite のファイルを表にする（列の性質を調べるまで）
 //! - 数える: ボード全体（最初に組むボード）を、期間を替えて・値で絞って数える
-//! - つなぐ: 設備マスタを「設備」で横につなぐ・同じ表を縦につなぐ（行は 2 倍になる）
+//! - つなぐ: 設備マスタを「設備」で・合金別の目標を「設備と合金」で横につなぐ・同じ表を縦につなぐ（行は 2 倍になる）
 //!
 //! 目標を超えた物には ✗ を付け、--check なら 1 つでも超えると 1 で終わる（CI で速さが落ちたのに気付く）。
 
@@ -36,12 +36,13 @@ struct Goal {
     per_million: Duration,
 }
 
-const GOALS: [Goal; 6] = [
+const GOALS: [Goal; 7] = [
     Goal { name: "Parquet を開く", per_million: Duration::from_millis(1500) },
     Goal { name: "SQLite を開く", per_million: Duration::from_millis(3000) },
     Goal { name: "ボードを数える", per_million: Duration::from_millis(100) },
     Goal { name: "値で絞って数える", per_million: Duration::from_millis(100) },
     Goal { name: "横につなぐ", per_million: Duration::from_millis(100) },
+    Goal { name: "2 列で横につなぐ", per_million: Duration::from_millis(150) },
     Goal { name: "縦につなぐ", per_million: Duration::from_millis(300) },
 ];
 
@@ -87,9 +88,11 @@ fn main() {
         b.toggle_value("合金", "A1100");
         let t_slice = time(reps, || eval::eval(&t, &b).rows);
         let master = load::load(&db, "設備マスタ").unwrap();
-        let t_join = time(reps, || combine::join(&t, &master, "設備", "設備").unwrap().0.rows);
+        let t_join = time(reps, || combine::join(&t, &master, &[("設備", "設備")]).unwrap().0.rows);
+        let goals = load::load(&db, "合金別の目標").unwrap();
+        let t_join2 = time(reps, || combine::join(&t, &goals, &[("設備", "設備"), ("合金", "合金")]).unwrap().0.rows);
         let t_append = time(reps, || combine::append(&t, &t, &t.name).unwrap().rows);
-        for (g, d) in GOALS.iter().zip([t_pq, t_db, t_eval, t_slice, t_join, t_append]) {
+        for (g, d) in GOALS.iter().zip([t_pq, t_db, t_eval, t_slice, t_join, t_join2, t_append]) {
             let goal = g.per_million.mul_f64((n as f64 / 1e6).max(0.1));
             let ok = d <= goal;
             if !ok {

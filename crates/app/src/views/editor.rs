@@ -199,7 +199,17 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             }
         })
     }));
+    // ページが 2 つ以上なら、どのページに置くか（札へ引いても移せる）
+    let pages = (b.page_count() > 1).then(|| {
+        div().flex().flex_wrap().items_center().gap(u(8.)).child(heading("ページ")).child(seg().flex_wrap().children(
+            (0..b.page_count()).map(|i| {
+                seg_btn(("on-page", i as usize), b.page_name(i), p.page == i)
+                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.move_panel_to_page(id, i, cx)))
+            }),
+        ))
+    });
     let place = section("置き場所と幅")
+        .children(pages)
         .child(widths)
         .child(
             div()

@@ -86,8 +86,8 @@ pub struct AppState {
     /// 組み直しているパネル
     pub editing: Option<u64>,
     pub note: Option<Note>,
-    /// 外したパネル（元に戻す）
-    removed: Option<(usize, Panel)>,
+    /// 外す前のボード（「元に戻す」で戻す。ほかに何か変えたら捨てる）
+    removed: Option<Board>,
     /// 数え直しの番号（古い答えを捨てる）
     eval_gen: u64,
     load_gen: u64,
@@ -385,6 +385,12 @@ impl AppState {
     /// ボードを変える（唯一の口）。変えたら覚えに書いて数え直す。
     pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
         let Some(b) = self.board.as_mut() else { return };
+        // 外した後に何か変えたら、元に戻すのは出さない（戻すと、その変更まで消えるので）
+        if self.removed.take().is_some()
+            && let Some(n) = self.note.as_mut()
+        {
+            n.undo = false;
+        }
         f(b);
         b.settle();
         let b = b.clone();
@@ -457,7 +463,7 @@ impl AppState {
             if p.view.needs_time() && b.time_column.is_none() {
                 b.time_column = time_col;
             }
-            b.panels.push(p);
+            b.panels.push(Panel { page: b.page, ..p });
         });
         self.editing = Some(id);
         self.say("パネルを足しました。右の欄で組み直せます".into(), false, cx);
@@ -473,25 +479,98 @@ impl AppState {
 
     /// パネルを外す（「元に戻す」で戻せる）。
     pub fn remove_panel(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(b) = &self.board else { return };
-        let Some(i) = b.panels.iter().position(|p| p.id == id) else { return };
-        let p = b.panels[i].clone();
-        let title = p.title();
-        self.edit(cx, |b| {
-            b.panels.remove(i);
-        });
-        self.removed = Some((i, p));
+        let Some(title) = self.board.as_ref().and_then(|b| b.panel(id)).map(|p| p.title()) else { return };
         if self.editing == Some(id) {
             self.editing = None;
         }
-        self.post(Note { text: format!("「{title}」を外しました"), bad: false, undo: true, at: Instant::now() }, cx);
+        self.remove(format!("「{title}」を外しました"), cx, |b| b.panels.retain(|p| p.id != id));
     }
 
-    /// 外したパネルを元の場所へ戻す。
+    /// 外す（パネル・ページ）。外す前のボードを覚え、「元に戻す」付きで知らせる。
+    fn remove(&mut self, text: String, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
+        let Some(before) = self.board.clone() else { return };
+        self.edit(cx, f);
+        self.removed = Some(before);
+        self.post(Note { text, bad: false, undo: true, at: Instant::now() }, cx);
+    }
+
+    /// 外した物を元に戻す（外した後に何も変えていなければ）。
     pub fn undo_remove(&mut self, cx: &mut Context<Self>) {
-        let Some((i, p)) = self.removed.take() else { return };
-        self.edit(cx, |b| b.panels.insert(i.min(b.panels.len()), p));
+        let Some(before) = self.removed.take() else { return };
+        self.edit(cx, |b| *b = before);
         self.note = None;
+    }
+
+    /// 見るページを変える。
+    pub fn set_page(&mut self, page: u16, cx: &mut Context<Self>) {
+        if self.board.as_ref().is_none_or(|b| b.page == page) {
+            return;
+        }
+        let keep = self.editing.and_then(|id| self.board.as_ref()?.panel(id)).is_some_and(|p| p.page == page);
+        if !keep {
+            self.editing = None;
+        }
+        self.edit(cx, |b| b.page = page);
+    }
+
+    /// 前・次のページへ（端では反対の端へ回る）。
+    pub fn step_page(&mut self, by: i32, cx: &mut Context<Self>) {
+        let Some(b) = &self.board else { return };
+        let n = b.page_count() as i32;
+        let page = (b.page as i32 + by).rem_euclid(n) as u16;
+        self.set_page(page, cx);
+    }
+
+    /// ページを足して、そこへ移る。
+    pub fn add_page(&mut self, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.edit(cx, |b| {
+            b.add_page();
+        });
+    }
+
+    pub fn rename_page(&mut self, page: u16, name: &str, cx: &mut Context<Self>) {
+        self.edit(cx, |b| b.rename_page(page, name));
+    }
+
+    /// ページを隣と入れ替える（-1 で左へ、1 で右へ）。
+    pub fn shift_page(&mut self, page: u16, by: i32, cx: &mut Context<Self>) {
+        self.edit(cx, |b| b.shift_page(page, by));
+    }
+
+    /// ページを、そこのパネルごと外す（「元に戻す」で戻せる）。
+    pub fn remove_page(&mut self, page: u16, cx: &mut Context<Self>) {
+        let Some(b) = &self.board else { return };
+        if b.page_count() <= 1 {
+            return;
+        }
+        let (name, n) = (b.page_name(page), b.on_page(page).count());
+        if self.editing.and_then(|id| b.panel(id)).is_some_and(|p| p.page == page) {
+            self.editing = None;
+        }
+        let text = if n == 0 {
+            format!("「{name}」を外しました")
+        } else {
+            format!("「{name}」をパネル {n} 枚ごと外しました")
+        };
+        self.remove(text, cx, |b| {
+            b.remove_page(page);
+        });
+    }
+
+    /// パネルをほかのページへ移す（今のページから消えるので、どこへ行ったかを知らせる）。
+    pub fn move_panel_to_page(&mut self, id: u64, page: u16, cx: &mut Context<Self>) {
+        let Some(b) = &self.board else { return };
+        let Some(p) = b.panel(id) else { return };
+        if p.page == page {
+            return;
+        }
+        let text = format!("「{}」を「{}」へ移しました", p.title(), b.page_name(page));
+        if page != b.page && self.editing == Some(id) {
+            self.editing = None;
+        }
+        self.edit(cx, |b| b.move_to_page(id, page));
+        self.say(text, false, cx);
     }
 
     /// パネルを置く（動かす・大きさを変える）。当たったパネルは下へ押される。
@@ -510,11 +589,11 @@ impl AppState {
         };
         // 上下は 1 段ずつだと寄せで元へ戻るので、隣のパネルと入れ替わる所まで動かす
         let at = if dy < 0 {
-            let above = self.board.as_ref().map(|b| b.rects()).unwrap_or_default();
+            let above = self.peers(id);
             let hit = above.iter().filter(|o| **o != r && o.x < r.x + r.w && r.x < o.x + o.w && o.bottom() <= r.y).map(|o| o.y).max();
             Rect { y: hit.unwrap_or(0), ..at }
         } else if dy > 0 {
-            let below = self.board.as_ref().map(|b| b.rects()).unwrap_or_default();
+            let below = self.peers(id);
             let hit =
                 below.iter().filter(|o| **o != r && o.x < r.x + r.w && r.x < o.x + o.w && o.y >= r.bottom()).map(|o| o.bottom()).min();
             Rect { y: hit.map_or(at.y, |b| b - r.h).max(at.y), ..at }
@@ -522,6 +601,13 @@ impl AppState {
             at
         };
         self.place_panel(id, at, cx);
+    }
+
+    /// 同じページのパネルの置き場所。
+    fn peers(&self, id: u64) -> Vec<Rect> {
+        let Some(b) = &self.board else { return vec![] };
+        let page = b.panel(id).map_or(b.page, |p| p.page);
+        b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == page).map(|(_, r)| r).collect()
     }
 
     /// パネルを写して、すぐ下に置き、組む欄を開く。

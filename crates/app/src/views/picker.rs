@@ -54,6 +54,7 @@ impl MainView {
     pub(super) fn open_picker_at(&mut self, column: Option<String>, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.picker = Some(Picker { at, ..Picker::default() });
         self.linker = None;
+        self.page_menu = None;
         self.tables_open = false;
         self.pending_clear = true;
         self.pending_focus = true;

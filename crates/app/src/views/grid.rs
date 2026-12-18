@@ -8,8 +8,10 @@
 use super::panel::{self, PanelDrag};
 use super::{MainView, PAD};
 use crate::state::state;
+use crate::theme::fs;
 use crate::theme::{alpha, c, pal, u};
-use gb_core::board::Board;
+use crate::widgets::btn;
+use gb_core::board::{Board, Panel};
 use gb_core::eval::BoardOut;
 use gb_core::layout::{COLS, ROW_PX, Rect};
 use gpui::prelude::*;
@@ -23,6 +25,13 @@ pub(super) struct Live {
     /// 指をつかんだ所（動かす: パネルの左上から。大きさ: 右下の角から）
     grab: Point<Pixels>,
     target: Rect,
+}
+
+impl Live {
+    /// 大きさを変えている（動かしているのではない）。
+    pub(super) fn resize(&self) -> bool {
+        self.resize
+    }
 }
 
 /// 指の位置（升の左上から）から、置く所を決める。
@@ -96,7 +105,9 @@ impl MainView {
             Some(l) => b.preview(l.id, l.target),
             None => b.rects(),
         };
-        let rows = gb_core::layout::depth(&rects) + if live.is_some() { 12 } else { 0 };
+        // 見ているページのパネルだけ（置き場所はページごと）
+        let shown: Vec<(&Panel, Rect)> = b.panels.iter().zip(rects).filter(|(p, _)| p.page == b.page).collect();
+        let rows = gb_core::layout::depth(&shown.iter().map(|(_, r)| *r).collect::<Vec<_>>()) + if live.is_some() { 12 } else { 0 };
         let place = |r: &Rect| {
             div()
                 .absolute()
@@ -107,7 +118,9 @@ impl MainView {
                 .pr(u(panel::GAP))
                 .pb(u(panel::GAP))
         };
-        let items = b.panels.iter().zip(&rects).map(|(p, r)| {
+        let empty = shown.is_empty().then(|| empty_page(b));
+        let items = shown.into_iter().map(|(p, r)| {
+            let r = &r;
             let w = canvas_w * r.w as f32 / COLS as f32 - panel::GAP;
             let o = out.and_then(|o| o.panels.iter().find(|(id, _)| *id == p.id)).map(|(_, o)| o);
             match live {
@@ -137,8 +150,31 @@ impl MainView {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
-            .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).child(canvas))
+            .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(canvas))
     }
+}
+
+/// 空のページの手がかり（何をすればパネルが並ぶか）。
+fn empty_page(b: &Board) -> impl IntoElement + use<> {
+    let others = b.page_count() > 1 && b.panels.iter().any(|p| p.page != b.page);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(u(10.))
+        .py(u(48.))
+        .mr(u(panel::GAP))
+        .rounded(u(10.))
+        .border_1()
+        .border_dashed()
+        .border_color(c(pal::LINE))
+        .child(div().text_size(u(fs::LG)).text_color(c(pal::TXT)).child(format!("「{}」にはまだパネルがありません", b.page_name(b.page))))
+        .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(if others {
+            "左の列を押すか、上の「＋ パネルを足す」で足せます。ほかのページのパネルは ⠿ を札へ引くと移せます"
+        } else {
+            "左の列を押すか、上の「＋ パネルを足す」で足せます"
+        }))
+        .child(btn("empty-add", "＋ パネルを足す").on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx))))
 }
 
 #[cfg(test)]
