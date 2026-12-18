@@ -8,6 +8,7 @@
 use gb_core::board::{Board, Panel, Period, SourceRef, View};
 use gb_core::combine::{self, Group, Link};
 use gb_core::eval::{self, BoardOut};
+use gb_core::history::History;
 use gb_core::layout::{self, Rect};
 use gb_core::load::{self, SourceInfo};
 use gb_core::profile::{self, ColumnStat};
@@ -58,13 +59,29 @@ impl Data {
     }
 }
 
-/// 下に少しの間出す知らせ（元に戻せる物は「元に戻す」付き）。
+/// 下に少しの間出す知らせ（外した後は「元に戻す」、戻した後は「やり直す」付き）。
 #[derive(Clone)]
 pub struct Note {
     pub text: String,
     pub bad: bool,
-    pub undo: bool,
+    pub act: Option<NoteAct>,
     pub at: Instant,
+}
+
+/// 知らせに添えるボタン。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NoteAct {
+    Undo,
+    Redo,
+}
+
+impl NoteAct {
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteAct::Undo => "元に戻す",
+            NoteAct::Redo => "やり直す",
+        }
+    }
 }
 
 /// 知らせを出しておく長さ。
@@ -87,8 +104,8 @@ pub struct AppState {
     /// 組み直しているパネル
     pub editing: Option<u64>,
     pub note: Option<Note>,
-    /// 外す前のボード（「元に戻す」で戻す。ほかに何か変えたら捨てる）
-    removed: Option<Board>,
+    /// ボードの変更の歴史（元に戻す・やり直す。開いているボードの間だけ）
+    history: History,
     /// 数え直しの番号（古い答えを捨てる）
     eval_gen: u64,
     /// 前に数えた答え（その時の表と組で。表が替わったら使わない）
@@ -199,7 +216,7 @@ impl AppState {
             error: None,
             editing: None,
             note: None,
-            removed: None,
+            history: History::default(),
             eval_gen: 0,
             memo: None,
             load_gen: 0,
@@ -337,7 +354,7 @@ impl AppState {
                 });
                 if self.board.as_ref().map(|b| &b.id) != Some(&board.id) {
                     self.editing = None;
-                    self.removed = None;
+                    self.history.clear();
                 }
                 self.saved.active = Some(board.id.clone());
                 self.saved.touch(&path);
@@ -360,6 +377,7 @@ impl AppState {
         self.board = None;
         self.out = None;
         self.memo = None;
+        self.history.clear();
         self.editing = None;
         self.saved.active = None;
         self.persist(cx);
@@ -387,22 +405,79 @@ impl AppState {
         }
     }
 
-    /// ボードを変える（唯一の口）。変えたら覚えに書いて数え直す。
+    /// ボードを変える（唯一の口）。変えたら歴史に積み、覚えに書いて数え直す。
     pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
-        let Some(b) = self.board.as_mut() else { return };
-        // 外した後に何か変えたら、元に戻すのは出さない（戻すと、その変更まで消えるので）
-        if self.removed.take().is_some()
+        let Some(before) = self.board.clone() else { return };
+        let mut b = before.clone();
+        f(&mut b);
+        b.settle();
+        if b == before {
+            return;
+        }
+        // 知らせの「元に戻す」「やり直す」は、その知らせの事を指す。ほかに何か変えたら出さない（ページをめくるだけは残す）
+        if self.history.record(&before, &b, Instant::now())
             && let Some(n) = self.note.as_mut()
         {
-            n.undo = false;
+            n.act = None;
         }
-        f(b);
-        b.settle();
-        let b = b.clone();
-        self.saved.put(b);
+        self.put_board(b, cx);
+    }
+
+    /// ボードを置き換えて、覚えに書いて数え直す（歴史には積まない）。
+    fn put_board(&mut self, b: Board, cx: &mut Context<Self>) {
+        self.saved.put(b.clone());
+        self.board = Some(b);
         self.persist(cx);
         self.recompute(cx);
         cx.notify();
+    }
+
+    /// 1 つ前へ戻す（Ctrl+Z）。何を戻したかを知らせ、「やり直す」を添える。
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.board.clone() else { return };
+        match self.history.undo(&now) {
+            Some((b, words)) => self.step_history(now, b, format!("元に戻しました: {words}"), NoteAct::Redo, cx),
+            None => self.say("戻せる変更はありません".into(), false, cx),
+        }
+    }
+
+    /// 戻した物をやり直す（Ctrl+Y）。
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        let Some(now) = self.board.clone() else { return };
+        match self.history.redo(&now) {
+            Some((b, words)) => self.step_history(now, b, format!("やり直しました: {words}"), NoteAct::Undo, cx),
+            None => self.say("やり直せる変更はありません".into(), false, cx),
+        }
+    }
+
+    fn step_history(&mut self, now: Board, b: Board, text: String, act: NoteAct, cx: &mut Context<Self>) {
+        if self.editing.is_some_and(|id| b.panel(id).is_none()) {
+            self.editing = None;
+        }
+        let relink = now.links != b.links;
+        self.put_board(b, cx);
+        // つなぐ表が変わったら、表を作り直す（覚えたボードのつなぎで読み直す）
+        if relink {
+            self.reload(cx);
+        }
+        self.post(Note { text, bad: false, act: Some(act), at: Instant::now() }, cx);
+    }
+
+    /// 戻すと何が戻るか・やり直すと何が起きるか（ボタンの説明に）。
+    pub fn next_undo(&self) -> Option<&str> {
+        self.history.next_undo()
+    }
+
+    pub fn next_redo(&self) -> Option<&str> {
+        self.history.next_redo()
+    }
+
+    /// 知らせのボタンを押した。
+    pub fn note_act(&mut self, act: NoteAct, cx: &mut Context<Self>) {
+        match act {
+            NoteAct::Undo => self.undo(cx),
+            NoteAct::Redo => self.redo(cx),
+        }
     }
 
     pub fn set_period(&mut self, p: Period, cx: &mut Context<Self>) {
@@ -508,17 +583,8 @@ impl AppState {
 
     /// 外す（パネル・ページ）。外す前のボードを覚え、「元に戻す」付きで知らせる。
     fn remove(&mut self, text: String, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
-        let Some(before) = self.board.clone() else { return };
         self.edit(cx, f);
-        self.removed = Some(before);
-        self.post(Note { text, bad: false, undo: true, at: Instant::now() }, cx);
-    }
-
-    /// 外した物を元に戻す（外した後に何も変えていなければ）。
-    pub fn undo_remove(&mut self, cx: &mut Context<Self>) {
-        let Some(before) = self.removed.take() else { return };
-        self.edit(cx, |b| *b = before);
-        self.note = None;
+        self.post(Note { text, bad: false, act: Some(NoteAct::Undo), at: Instant::now() }, cx);
     }
 
     /// 見るページを変える。
@@ -732,7 +798,7 @@ impl AppState {
 
     /// 知らせを出す。
     pub fn say(&mut self, text: String, bad: bool, cx: &mut Context<Self>) {
-        self.post(Note { text, bad, undo: false, at: Instant::now() }, cx);
+        self.post(Note { text, bad, act: None, at: Instant::now() }, cx);
     }
 
     /// 知らせを出し、少ししたら消す（後から出た知らせは消さない）。

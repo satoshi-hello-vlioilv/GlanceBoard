@@ -291,6 +291,19 @@ fn scenes() -> Vec<Scene> {
         ("colnew", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (500.0, 816.0)))),
         // 列「合金」を、絞り込みの帯へ引いた途中
         ("colfilter", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1210.0, 82.0)))),
+        // 横棒を外して、Ctrl+Z で戻した後（何を戻したかと「やり直す」。上の ↶ ↷ にも何が戻るかが出る）
+        (
+            "undo",
+            true,
+            Some(|_, cx| {
+                let id = first_panel(cx, gb_core::board::View::Bar);
+                state(cx).update(cx, |s, cx| {
+                    s.set_period(gb_core::board::Period::Last { days: 7 }, cx);
+                    s.remove_panel(id.expect("横棒がありません"), cx);
+                    s.undo(cx);
+                })
+            }),
+        ),
         (
             "editor",
             true,
