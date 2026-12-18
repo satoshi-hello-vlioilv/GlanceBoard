@@ -38,6 +38,40 @@ impl Filter {
         Filter { column: column.into(), cond: Cond::In { values } }
     }
 
+    /// 打った字から範囲の絞り込みを作る（「＋ 絞る」の下限・上限。片方だけでもよい）。
+    /// 日時の上限は、日付だけならその日の終わりまで含める（「10/5 まで」と書いた人は 10/5 も入ると思う）。
+    pub fn range(column: &str, kind: Kind, lo: &str, hi: &str) -> Result<Self, String> {
+        let (lo, hi) = (lo.trim(), hi.trim());
+        if lo.is_empty() && hi.is_empty() {
+            return Err("下限か上限のどちらかを入れてください".into());
+        }
+        let cond = if kind == Kind::Time {
+            let at = |t: &str, end: bool| -> Result<Option<i64>, String> {
+                if t.is_empty() {
+                    return Ok(None);
+                }
+                let v = crate::time::parse(t).ok_or_else(|| format!("「{t}」を日時として読めません（例: 2026-10-05）"))?;
+                Ok(Some(if !end {
+                    v
+                } else if t.contains(':') {
+                    v + 1
+                } else {
+                    v + crate::time::DAY
+                }))
+            };
+            Cond::TimeRange { from: at(lo, false)?, to: at(hi, true)? }
+        } else {
+            let num = |t: &str| -> Result<Option<f64>, String> {
+                if t.is_empty() {
+                    return Ok(None);
+                }
+                t.replace([',', '，', ' '], "").parse::<f64>().map(Some).map_err(|_| format!("「{t}」を数として読めません"))
+            };
+            Cond::Between { min: num(lo)?, max: num(hi)? }
+        };
+        Ok(Filter { column: column.into(), cond })
+    }
+
     /// 札に書く字（「設備: CR1, SL2」「重量: 100〜」）。
     pub fn label(&self) -> String {
         let list = |v: &[String]| {
@@ -535,5 +569,16 @@ mod tests {
         assert_eq!(sorted_rows(&t, &all, Some(("重量", true)), 3), vec![2, 0, 1]);
         assert_eq!(sorted_rows(&t, &all, Some(("重量", false)), 6).last(), Some(&4), "値なしは最後");
         assert_eq!(time_span(&t, None, "開始"), Some((parse("2026-10-01 08:00").unwrap(), parse("2026-10-04 23:00").unwrap())));
+    }
+
+    #[test]
+    fn typed_ranges_become_filters() {
+        use crate::time::{DAY, parse};
+        let f = Filter::range("重量kg", Kind::Float, "1,000", "").unwrap();
+        assert_eq!(f.cond, Cond::Between { min: Some(1000.0), max: None });
+        let f = Filter::range("開始日時", Kind::Time, "2026-10-01", "2026-10-05").unwrap();
+        assert_eq!(f.cond, Cond::TimeRange { from: parse("2026-10-01"), to: Some(parse("2026-10-05").unwrap() + DAY) });
+        assert!(Filter::range("重量kg", Kind::Float, "", " ").is_err());
+        assert!(Filter::range("重量kg", Kind::Float, "abc", "").unwrap_err().contains("abc"));
     }
 }

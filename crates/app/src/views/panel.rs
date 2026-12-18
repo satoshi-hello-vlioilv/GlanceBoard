@@ -3,7 +3,8 @@
 //! 決め:
 //! - 見出しは「何を数えたか」の言葉（自分で付けた名前があればそれ）。控えに期間と絞り込みの数。
 //! - 押せる物（横棒の行）は指を乗せると地が変わる（押せると分かる）。押すとボード全体がその値で絞られる。
-//! - 組む・外すの操作は、指を乗せたときだけ出す（見る人の目を数から逸らさない）。
+//! - 操作（組む・写す・外す）はいつも見せる（隠すと、あることに気づけない）。目を引かないよう淡い色で、指を乗せると濃く。
+//! - 見出しの左の ⠿ と見出しを引くと動かせる（指の形が変わる）。右下の角を引くと大きさが変わる。
 
 use super::charts::{self, Points, value_text};
 use crate::state::state;
@@ -69,14 +70,23 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
 }
 
 /// パネル 1 枚。
-pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool) -> AnyElement {
+/// パネルの幅（px）がこれより狭いと、見出しの操作は ✎ だけにし（写す・外すは組む欄にもある）、数字の横の小さな推移を出さない。
+/// 狭いパネルで字と線が重なったり、見出しが「重…」まで切れたりしないように（読めない物は出さない）。
+pub const NARROW_PX: f32 = 280.0;
+
+/// `width` はパネルの外枠の幅（px。分からなければ広いとみなす）。
+pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool, width: f32) -> AnyElement {
     let id = p.id;
-    let head = div()
+    let narrow = width < NARROW_PX;
+    let drag = PanelDrag { id, resize: false, title: p.title().into() };
+    let grip = div()
+        .id(("grip", id))
         .flex()
-        .items_start()
-        .gap(u(8.))
-        .px(u(16.))
-        .pt(u(12.))
+        .flex_1()
+        .min_w_0()
+        .gap(u(6.))
+        .cursor_grab()
+        .child(div().pt(u(1.)).text_size(u(fs::MD)).text_color(c(pal::REST)).group_hover("panel", |s| s.text_color(c(pal::SUB))).child("⠿"))
         .child(
             div()
                 .flex()
@@ -103,27 +113,34 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
                         .child(subtitle(p, b, out)),
                 ),
         )
-        .child(
-            div()
-                .flex()
-                .gap(u(2.))
-                .opacity(if editing { 1. } else { 0. })
-                .group_hover("panel", |s| s.opacity(1.))
-                .child(
-                    btn_quiet(("edit", id), "✎")
-                        .tooltip(tip("このパネルを組み直す（見せ方・数え方・列）"))
-                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
+        .tooltip(tip("引いて動かす（矢印キーでも動かせます）"))
+        .on_drag(drag, |d: &PanelDrag, _, _, cx| cx.new(|_| Ghost(Some(d.title.clone()))));
+    let head = div().flex().items_start().gap(u(4.)).pl(u(10.)).pr(u(8.)).pt(u(10.)).child(grip).child(
+        div()
+            .flex()
+            .flex_none()
+            .child(
+                btn_quiet(("edit", id), "✎")
+                    .tooltip(tip("組み直す（見せ方・数え方・列）"))
+                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
+            )
+            .when(!narrow, |d| {
+                d.child(
+                    btn_quiet(("dup", id), "⧉")
+                        .tooltip(tip("写す（同じパネルをすぐ下に作る）"))
+                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
                 )
                 .child(
                     btn_quiet(("remove", id), "✕")
-                        .tooltip(tip("このパネルを外す（すぐ下の知らせから元に戻せます）"))
+                        .tooltip(tip("外す（すぐ下の知らせから元に戻せます）"))
                         .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
-                ),
-        );
+                )
+            }),
+    );
     let body: AnyElement = match out {
         None => charts::empty("数えています…").into_any_element(),
         Some(Out::Problem(why)) => problem(id, why).into_any_element(),
-        Some(Out::Kpi(k)) => kpi(p, k, b).into_any_element(),
+        Some(Out::Kpi(k)) => kpi(p, k, b, !narrow).into_any_element(),
         Some(Out::Series { series, ratio }) => match p.view {
             View::Bar => bars(p, series, *ratio, b),
             _ => {
@@ -151,9 +168,71 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
         .when(editing, |d| d.shadow_sm())
         .overflow_hidden()
         .opacity(if stale { 0.7 } else { 1. })
+        .relative()
         .child(head)
         .child(div().flex_1().min_h_0().px(u(16.)).pb(u(12.)).pt(u(6.)).child(body))
+        .child(resize_corner(id))
         .into_any_element()
+}
+
+/// 右下の角（引くと大きさが変わる）。印は 2 本の斜めの線（よくある「つまめる角」の形）。
+fn resize_corner(id: u64) -> impl IntoElement + use<> {
+    div()
+        .id(("resize", id))
+        .absolute()
+        .right_0()
+        .bottom_0()
+        .size(u(18.))
+        .flex()
+        .items_end()
+        .justify_end()
+        .pr(u(3.))
+        .pb(u(1.))
+        .cursor_nwse_resize()
+        .text_size(u(fs::SM))
+        .line_height(relative(1.))
+        .text_color(c(pal::REST))
+        .group_hover("panel", |s| s.text_color(c(pal::SUB)))
+        .hover(|s| s.text_color(c(pal::ACC)))
+        .child("◢")
+        .tooltip(tip("引いて大きさを変える（Shift+矢印キーでも）"))
+        .on_drag(PanelDrag { id, resize: true, title: SharedString::default() }, |_, _, _, cx| cx.new(|_| Ghost(None)))
+}
+
+/// 引いている物（パネルを動かす・大きさを変える）。
+#[derive(Clone)]
+pub struct PanelDrag {
+    pub id: u64,
+    pub resize: bool,
+    pub title: SharedString,
+}
+
+/// 指について動く札（動かすときは見出し。大きさのときは何も出さず、升の上の影で見せる）。
+pub struct Ghost(Option<SharedString>);
+
+impl Render for Ghost {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        match &self.0 {
+            None => div(),
+            Some(t) => div()
+                .flex()
+                .items_center()
+                .gap(u(8.))
+                .px(u(12.))
+                .py(u(8.))
+                .rounded(u(8.))
+                .bg(c(pal::PANE))
+                .border_1()
+                .border_color(c(pal::ACC))
+                .shadow_lg()
+                .cursor_grabbing()
+                .text_size(u(fs::MD))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(pal::TXT))
+                .child(div().text_color(c(pal::ACC)).child("⠿"))
+                .child(t.clone()),
+        }
+    }
 }
 
 fn problem(id: u64, why: &str) -> impl IntoElement + use<> {
@@ -173,7 +252,7 @@ fn problem(id: u64, why: &str) -> impl IntoElement + use<> {
         )
 }
 
-fn kpi(p: &Panel, k: &Kpi, b: &Board) -> impl IntoElement + use<> {
+fn kpi(p: &Panel, k: &Kpi, b: &Board, with_spark: bool) -> impl IntoElement + use<> {
     let delta = match (k.value, k.prev, compare_words(&b.period)) {
         (Some(now), Some(prev), Some(words)) => {
             let arrow = if now > prev {
@@ -223,6 +302,8 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board) -> impl IntoElement + use<> {
                         .font_weight(FontWeight::BOLD)
                         .text_color(c(pal::TXT))
                         .line_height(relative(1.1))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
                         .child(value_text(k.value, k.ratio))
                         .child(
                             div()
@@ -233,7 +314,9 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board) -> impl IntoElement + use<> {
                         )
                         .when_some(exact, |d, e| d.tooltip(tip(format!("{e}{}", unit(p))))),
                 )
-                .child(div().w(u(96.)).h(u(30.)).flex_none().child(charts::spark(k.spark.clone(), k.spark_partial))),
+                .when(with_spark, |d| {
+                    d.child(div().w(u(96.)).h(u(30.)).flex_none().child(charts::spark(k.spark.clone(), k.spark_partial)))
+                }),
         )
         .child(
             div()
@@ -390,8 +473,7 @@ fn table(id: u64, r: &Rows) -> impl IntoElement + use<> {
         .child(div().pt(u(6.)).text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(foot))
 }
 
-/// パネルの中身の大きさ（升 1 段の高さ）。
-pub const ROW_H: f32 = 132.0;
+/// パネルの間の隙間（升の段の高さ gb_core::layout::ROW_PX に含む）。
 pub const GAP: f32 = 14.0;
 
 #[cfg(test)]

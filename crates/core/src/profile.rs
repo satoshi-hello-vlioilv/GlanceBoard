@@ -107,14 +107,26 @@ pub fn profile(t: &Table) -> Vec<ColumnStat> {
         .collect()
 }
 
-/// 列の値の一覧（スライサーの選び。多い順・上限つき）。
+/// 列の値の一覧（「＋ 絞る」の選び。多い順・上限つき）。文字の列は辞書の番号で数える（行が多くても速い）。
 pub fn values(t: &Table, column: &str, limit: usize) -> Vec<(String, usize)> {
     let Some(c) = t.col(column) else { return vec![] };
-    let mut m: HashMap<String, usize> = HashMap::new();
-    for r in 0..t.rows {
-        *m.entry(key_text(c, r)).or_default() += 1;
-    }
-    let mut v: Vec<_> = m.into_iter().collect();
+    let mut v: Vec<(String, usize)> = if let Data::Text { dict, codes } = &c.data {
+        let mut n = vec![0usize; dict.len() + 1];
+        for &k in codes {
+            n[if k == NULL { dict.len() } else { k as usize }] += 1;
+        }
+        n.iter()
+            .enumerate()
+            .filter(|(_, n)| **n > 0)
+            .map(|(i, &n)| (dict.get(i).map_or_else(|| BLANK.to_string(), |d| d.to_string()), n))
+            .collect()
+    } else {
+        let mut m: HashMap<String, usize> = HashMap::new();
+        for r in 0..t.rows {
+            *m.entry(key_text(c, r)).or_default() += 1;
+        }
+        m.into_iter().collect()
+    };
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     v.truncate(limit);
     v
@@ -135,5 +147,8 @@ mod tests {
         assert!(get("重量kg").min.unwrap() > 0.0);
         assert!(get("不良区分").top.iter().any(|(k, _)| k == "なし"));
         assert_eq!(values(&t, "直", 10).len(), 3);
+        let v = values(&t, "設備", 100);
+        assert_eq!(v.iter().map(|(_, n)| n).sum::<usize>(), 600, "全部の行を数える");
+        assert!(v.windows(2).all(|w| w[0].1 >= w[1].1), "多い順");
     }
 }

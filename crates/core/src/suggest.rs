@@ -114,7 +114,25 @@ pub fn auto_board(source: &SourceRef, t: &Table, stats: &[ColumnStat]) -> Board 
         Some((a, z)) if z - a > 30 * DAY => Period::Last { days: 30 },
         _ => Period::All,
     };
-    Board { id: board_id(source), name: source.label(), source: source.clone(), time_column: time, period, slicers: vec![], panels }
+    let mut b =
+        Board { id: board_id(source), name: source.label(), source: source.clone(), time_column: time, period, slicers: vec![], panels };
+    b.settle();
+    fit_bars(&mut b, stats);
+    b
+}
+
+/// 横棒のパネルを、棒の本数に合う高さにする（4 種類しかないのに大きな空きを残さない）。
+fn fit_bars(b: &mut Board, stats: &[ColumnStat]) {
+    for p in b.panels.iter_mut().filter(|p| p.view == View::Bar) {
+        let Some(n) = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct) else { continue };
+        let lines = n.min(p.top) + usize::from(n > p.top);
+        // 見出し 52px・上下の余白 32px・隙間 14px と、1 本 23px
+        let px = 98.0 + lines as f32 * 23.0;
+        if let Some(r) = p.at.as_mut() {
+            r.h = ((px / crate::layout::ROW_PX).ceil() as u16).max(View::Bar.min_size().1);
+        }
+    }
+    b.settle();
 }
 
 /// 升の右に穴が残る所は、その左のパネルを穴の端まで広げる（並べ直して、穴が無くなるまで）。
@@ -175,6 +193,9 @@ mod tests {
             let used: u8 = cells.iter().filter(|c| c.y <= y && y < c.y + c.h as u16).map(|c| c.w).sum();
             assert_eq!(used, 12, "段 {y}: {cells:?}");
         }
+        // 横棒は棒の本数に合う高さ（種類の少ない列ほど低い）
+        let h = |g: &str| b.panels.iter().find(|p| p.group.as_deref() == Some(g)).and_then(|p| p.at).unwrap().h;
+        assert!(h("工程") < h("設備"), "工程 {} 段・設備 {} 段", h("工程"), h("設備"));
         // 開き直しても同じ名前
         assert_eq!(b.id, board(10).1.id);
     }

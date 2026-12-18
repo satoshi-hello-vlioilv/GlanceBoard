@@ -7,6 +7,7 @@
 pub mod board;
 pub mod eval;
 pub mod fmt;
+pub mod layout;
 pub mod load;
 pub mod profile;
 pub mod query;

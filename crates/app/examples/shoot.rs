@@ -39,6 +39,11 @@ fn first_panel(cx: &gpui::App, view: gb_core::board::View) -> Option<u64> {
     state(cx).read(cx).board.as_ref()?.panels.iter().find(|p| p.view == view).map(|p| p.id)
 }
 
+fn open_filter(window: &mut Window, cx: &mut gpui::App, column: Option<&str>) {
+    let v = gb_ui::main_view(window, cx).expect("本体がありません");
+    v.update(cx, |me, cx| me.open_picker(column.map(str::to_string), cx));
+}
+
 fn scenes() -> Vec<Scene> {
     vec![
         ("splash", false, None),
@@ -54,6 +59,41 @@ fn scenes() -> Vec<Scene> {
                 })
             }),
         ),
+        // 数字のパネルを引いている途中（落とす先の影と、先に動いたほかのパネル）
+        (
+            "drag",
+            true,
+            Some(|window, cx| {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
+                let at = |x: f32, y: f32| point(px(x), px(y));
+                let (x0, y0) = (272.0 + 60.0, 128.0 + 22.0);
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: at(x0, y0),
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                for k in 1..=12 {
+                    let f = k as f32 / 12.0;
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: at(x0 + 980.0 * f, y0 + 200.0 * f),
+                            pressed_button: Some(MouseButton::Left),
+                            modifiers: Modifiers::default(),
+                        }),
+                        cx,
+                    );
+                }
+            }),
+        ),
+        // 「＋ 絞る」: ボードに無い列（直）の値を件数つきで選ぶ
+        ("picker", true, Some(|window, cx| open_filter(window, cx, Some("直")))),
+        // 「＋ 絞る」: 数の列は下限・上限を打つ
+        ("range", true, Some(|window, cx| open_filter(window, cx, Some("重量kg")))),
         (
             "editor",
             true,

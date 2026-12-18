@@ -7,6 +7,7 @@
 
 use gb_core::board::{Board, Panel, Period, SourceRef, View};
 use gb_core::eval::{self, BoardOut};
+use gb_core::layout::{self, Rect};
 use gb_core::load::{self, SourceInfo};
 use gb_core::profile::{self, ColumnStat};
 use gb_core::query::{Agg, Measure};
@@ -234,10 +235,11 @@ impl AppState {
                 let source = SourceRef { path: path.clone(), table: table.name.clone() };
                 let id = suggest::board_id(&source);
                 let rows = table.rows;
-                let board = match self.saved.board(&id) {
+                let mut board = match self.saved.board(&id) {
                     Some(b) => b.clone(),
                     None => suggest::auto_board(&source, &table, &stats),
                 };
+                board.settle();
                 let modified = info.modified;
                 self.data =
                     Some(Data { info, source, table: Arc::new(table), stats: Arc::new(stats), took, at: gb_core::time::now(), modified });
@@ -293,6 +295,7 @@ impl AppState {
     pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
         let Some(b) = self.board.as_mut() else { return };
         f(b);
+        b.settle();
         let b = b.clone();
         self.saved.put(b);
         self.persist(cx);
@@ -400,15 +403,44 @@ impl AppState {
         self.note = None;
     }
 
-    /// パネルを前・後ろへ動かす（並びが升の置き場所を決める）。
-    pub fn move_panel(&mut self, id: u64, by: i32, cx: &mut Context<Self>) {
-        self.edit(cx, |b| {
-            if let Some(i) = b.panels.iter().position(|p| p.id == id) {
-                let j = (i as i32 + by).clamp(0, b.panels.len() as i32 - 1) as usize;
-                let p = b.panels.remove(i);
-                b.panels.insert(j, p);
-            }
-        });
+    /// パネルを置く（動かす・大きさを変える）。当たったパネルは下へ押される。
+    pub fn place_panel(&mut self, id: u64, at: Rect, cx: &mut Context<Self>) {
+        self.edit(cx, |b| b.place(id, at));
+    }
+
+    /// パネルを升の単位で動かす・大きさを変える（キー。dx・dy は位置、dw・dh は大きさ）。
+    pub fn nudge_panel(&mut self, id: u64, (dx, dy, dw, dh): (i32, i32, i32, i32), cx: &mut Context<Self>) {
+        let Some(r) = self.board.as_ref().and_then(|b| b.panel(id)).and_then(|p| p.at) else { return };
+        let at = Rect {
+            x: (r.x as i32 + dx).clamp(0, layout::COLS as i32 - r.w as i32) as u8,
+            y: (r.y as i32 + dy).max(0) as u16,
+            w: (r.w as i32 + dw).clamp(1, layout::COLS as i32 - r.x as i32) as u8,
+            h: (r.h as i32 + dh).max(1) as u16,
+        };
+        // 上下は 1 段ずつだと寄せで元へ戻るので、隣のパネルと入れ替わる所まで動かす
+        let at = if dy < 0 {
+            let above = self.board.as_ref().map(|b| b.rects()).unwrap_or_default();
+            let hit = above.iter().filter(|o| **o != r && o.x < r.x + r.w && r.x < o.x + o.w && o.bottom() <= r.y).map(|o| o.y).max();
+            Rect { y: hit.unwrap_or(0), ..at }
+        } else if dy > 0 {
+            let below = self.board.as_ref().map(|b| b.rects()).unwrap_or_default();
+            let hit =
+                below.iter().filter(|o| **o != r && o.x < r.x + r.w && r.x < o.x + o.w && o.y >= r.bottom()).map(|o| o.bottom()).min();
+            Rect { y: hit.map_or(at.y, |b| b - r.h).max(at.y), ..at }
+        } else {
+            at
+        };
+        self.place_panel(id, at, cx);
+    }
+
+    /// パネルを写して、すぐ下に置き、組む欄を開く。
+    pub fn duplicate_panel(&mut self, id: u64, cx: &mut Context<Self>) {
+        let mut new = None;
+        self.edit(cx, |b| new = b.duplicate(id));
+        if new.is_some() {
+            self.editing = new;
+            self.say("パネルを写して、すぐ下に置きました".into(), false, cx);
+        }
     }
 
     /// ボードを最初の形（表の形から組んだ物）に戻す。

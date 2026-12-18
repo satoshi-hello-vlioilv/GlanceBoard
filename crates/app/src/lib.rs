@@ -44,3 +44,8 @@ pub fn main_root(window: &mut gpui::Window, cx: &mut gpui::Context<gpui_componen
     let v = cx.new(|cx| views::MainView::new(icon(), window, cx));
     gpui_component::Root::new(v, window, cx)
 }
+
+/// 窓の本体（撮影・確かめで、本体の窓〈「＋ 絞る」など〉を開くのに使う）。
+pub fn main_view(window: &gpui::Window, cx: &App) -> Option<gpui::Entity<views::MainView>> {
+    window.root::<gpui_component::Root>()??.read(cx).view().clone().downcast::<views::MainView>().ok()
+}
