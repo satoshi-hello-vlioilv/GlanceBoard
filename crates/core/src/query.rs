@@ -321,6 +321,8 @@ pub enum Key {
     Text(Arc<str>),
     /// 時の区切りの始まり（ms）
     Time(i64),
+    /// 上位に入らなかった n 件をまとめた物（クロス集計の最後の行・列）
+    Rest(usize),
 }
 
 impl Key {
@@ -328,7 +330,13 @@ impl Key {
         match self {
             Key::Text(s) => s.to_string(),
             Key::Time(t) => bucket.map(|b| b.label_of(*t)).unwrap_or_else(|| crate::time::format(*t)),
+            Key::Rest(n) => format!("ほか {n} 件"),
         }
+    }
+
+    /// 押して絞れる項目か（まとめた「ほか」と時の区切りは絞れない）。
+    pub fn is_value(&self) -> bool {
+        matches!(self, Key::Text(_))
     }
 }
 
@@ -434,6 +442,221 @@ pub fn by_time(t: &Table, rows: &[u32], column: &str, m: &Measure, bucket: Optio
         guard += 1;
     }
     Ok(s)
+}
+
+/// 項目の分け方（クロス集計の行・列）。
+#[derive(Clone, Copy, Debug)]
+pub enum Axis<'a> {
+    /// 文字などの値（多い順に top 件。残りは「ほか」）
+    Cat { column: &'a str, top: usize },
+    /// 時の区切り（時の順にすべて。span があれば、その間の区切りを空いていても並べる）
+    Time { column: &'a str, bucket: Option<Bucket>, span: Option<(i64, i64)> },
+}
+
+impl<'a> Axis<'a> {
+    /// 列の種類から分け方を決める（日時の列は時の区切り、ほかは値）。
+    pub fn of(t: &Table, column: &'a str, top: usize, bucket: Option<Bucket>) -> Result<Self, String> {
+        Ok(if t.need(column)?.kind() == Kind::Time { Axis::Time { column, bucket, span: None } } else { Axis::Cat { column, top } })
+    }
+}
+
+/// 時の区切りの数の上限（多すぎると描けず、覚えも食う）。
+const MAX_BUCKETS: usize = 5000;
+/// 行に当てる番号が無い（値が無い時刻など）。
+const SKIP: u32 = u32::MAX;
+
+/// 選んだ行ごとの項目の番号と、番号の項目。
+struct Keyed {
+    code: Vec<u32>,
+    keys: Vec<Key>,
+    time: bool,
+    bucket: Option<Bucket>,
+}
+
+fn keyed(t: &Table, rows: &[u32], axis: Axis) -> Result<Keyed, String> {
+    match axis {
+        Axis::Cat { column, .. } => {
+            let c = t.need(column)?;
+            Ok(match &c.data {
+                Data::Text { dict, codes } => {
+                    let blank = dict.len() as u32;
+                    let code = rows.iter().map(|&r| codes[r as usize]).map(|k| if k == NULL { blank } else { k }).collect();
+                    let mut keys: Vec<Key> = dict.iter().map(|d| Key::Text(d.clone())).collect();
+                    keys.push(Key::Text(Arc::from(BLANK)));
+                    Keyed { code, keys, time: false, bucket: None }
+                }
+                _ => {
+                    let mut seen: HashMap<String, u32> = HashMap::new();
+                    let mut keys = vec![];
+                    let code = rows
+                        .iter()
+                        .map(|&r| {
+                            let k = key_text(c, r as usize);
+                            *seen.entry(k).or_insert_with_key(|k| {
+                                keys.push(Key::Text(Arc::from(k.as_str())));
+                                keys.len() as u32 - 1
+                            })
+                        })
+                        .collect();
+                    Keyed { code, keys, time: false, bucket: None }
+                }
+            })
+        }
+        Axis::Time { column, bucket, span } => {
+            let c = t.need(column)?;
+            if c.kind() != Kind::Time {
+                return Err(format!("列「{column}」は日時の列ではありません"));
+            }
+            let (lo, hi) = match span {
+                Some((a, z)) => (a, z - 1),
+                None => rows.iter().filter_map(|&r| c.time(r as usize)).fold((i64::MAX, i64::MIN), |(a, z), x| (a.min(x), z.max(x))),
+            };
+            let b = bucket.unwrap_or_else(|| Bucket::auto(if lo <= hi { hi - lo } else { 0 }));
+            let mut keys = vec![];
+            if lo <= hi {
+                let (mut k, last) = (b.floor(lo), b.floor(hi));
+                while k <= last {
+                    if keys.len() >= MAX_BUCKETS {
+                        return Err(format!("{}だと区切りが多すぎます（区切りを大きくしてください）", b.label()));
+                    }
+                    keys.push(k);
+                    k = b.next(k);
+                }
+            }
+            let at: HashMap<i64, u32> = keys.iter().enumerate().map(|(i, &k)| (k, i as u32)).collect();
+            let code = rows.iter().map(|&r| c.time(r as usize).and_then(|x| at.get(&b.floor(x)).copied()).unwrap_or(SKIP)).collect();
+            Ok(Keyed { code, keys: keys.into_iter().map(Key::Time).collect(), time: true, bucket: Some(b) })
+        }
+    }
+}
+
+/// 2 つの項目で数えた表（行 × 列）。積み上げの棒・色分けの線・クロス集計の表の元。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cross {
+    pub rows: Vec<Key>,
+    pub cols: Vec<Key>,
+    /// 行ごとに列の数だけ（rows.len() × cols.len()）
+    pub cells: Vec<Option<f64>>,
+    pub row_total: Vec<Option<f64>>,
+    pub col_total: Vec<Option<f64>>,
+    pub total: Option<f64>,
+    /// 上位に入らなかった行・列の数（足せる数え方なら、最後の Key::Rest にまとめてある）
+    pub rest_rows: usize,
+    pub rest_cols: usize,
+    /// 行が時の区切りなら、その区切り
+    pub bucket: Option<Bucket>,
+    /// 最後の区切りが途中まで（Series::through と同じ）
+    pub through: Option<i64>,
+}
+
+impl Cross {
+    pub fn cell(&self, r: usize, c: usize) -> Option<f64> {
+        self.cells[r * self.cols.len() + c]
+    }
+
+    /// 行の値（列の順）。
+    pub fn row(&self, r: usize) -> &[Option<f64>] {
+        let n = self.cols.len();
+        &self.cells[r * n..(r + 1) * n]
+    }
+
+    /// 列の値（行の順）。
+    pub fn col(&self, c: usize) -> impl Iterator<Item = Option<f64>> + '_ {
+        (0..self.rows.len()).map(move |r| self.cell(r, c))
+    }
+}
+
+/// 項目を上位とその他に分ける（値の項目は多い順に top 件、時は全部を時の順）。
+/// 返すのは、残す番号の並びと、各番号の置き先（残すなら並びの位置、まとめるなら並びの長さ、捨てるなら SKIP）と、残さなかった数。
+fn rank(k: &Keyed, accs: &[Acc], hit: &[bool], top: usize, agg: Agg) -> (Vec<u32>, Vec<u32>, usize) {
+    let mut keep: Vec<u32> = (0..k.keys.len() as u32).filter(|&i| k.time || hit[i as usize]).collect();
+    let mut rest = 0;
+    if !k.time {
+        keep.sort_by(|&a, &b| {
+            let v = |i: u32| accs[i as usize].value(agg).unwrap_or(f64::NEG_INFINITY);
+            v(b).total_cmp(&v(a)).then_with(|| k.keys[a as usize].text(None).cmp(&k.keys[b as usize].text(None)))
+        });
+        let top = top.max(1);
+        if keep.len() > top {
+            rest = keep.len() - top;
+        }
+    }
+    let shown = keep.len() - rest;
+    let merged = if rest > 0 && agg.additive() { shown as u32 } else { SKIP };
+    let mut slot = vec![SKIP; k.keys.len()];
+    for (pos, &i) in keep.iter().enumerate() {
+        slot[i as usize] = if pos < shown { pos as u32 } else { merged };
+    }
+    keep.truncate(shown);
+    (keep, slot, rest)
+}
+
+/// 2 つの項目でまとめる。行も列も、値の項目は多い順に上位だけ（足せる数え方なら残りを「ほか」にまとめる）、時は時の順。
+pub fn crosstab(t: &Table, rows: &[u32], row: Axis, col: Axis, m: &Measure) -> Result<Cross, String> {
+    let f = Feed::new(t, m)?;
+    let (kr, kc) = (keyed(t, rows, row)?, keyed(t, rows, col)?);
+    let (nr, nc) = (kr.keys.len(), kc.keys.len());
+    // 1 回目: 行・列ごとの合計（並べる順を決める）
+    let (mut ra, mut ca, mut all) = (vec![f.acc(); nr], vec![f.acc(); nc], f.acc());
+    let (mut rh, mut ch) = (vec![false; nr], vec![false; nc]);
+    for (x, &r) in rows.iter().enumerate() {
+        let (i, j) = (kr.code[x], kc.code[x]);
+        if i == SKIP || j == SKIP {
+            continue;
+        }
+        let (i, j, r) = (i as usize, j as usize, r as usize);
+        f.feed(&mut ra[i], r);
+        f.feed(&mut ca[j], r);
+        f.feed(&mut all, r);
+        rh[i] = true;
+        ch[j] = true;
+    }
+    let top = |a: Axis| if let Axis::Cat { top, .. } = a { top } else { usize::MAX };
+    let (rk, rs, rest_rows) = rank(&kr, &ra, &rh, top(row), m.agg);
+    let (ck, cs, rest_cols) = rank(&kc, &ca, &ch, top(col), m.agg);
+    let merged = m.agg.additive();
+    let (w, h) = (ck.len() + usize::from(merged && rest_cols > 0), rk.len() + usize::from(merged && rest_rows > 0));
+    // 2 回目: 升ごとに数える（残す行・列だけ。小さな表なので升を並べて持つ）
+    let mut cells: Vec<Option<Acc>> = vec![None; w * h];
+    for (x, &r) in rows.iter().enumerate() {
+        let (i, j) = (kr.code[x], kc.code[x]);
+        if i == SKIP || j == SKIP {
+            continue;
+        }
+        let (si, sj) = (rs[i as usize], cs[j as usize]);
+        if si == SKIP || sj == SKIP {
+            continue;
+        }
+        f.feed(cells[si as usize * w + sj as usize].get_or_insert_with(|| f.acc()), r as usize);
+    }
+    let empty = if merged { Some(0.0) } else { None };
+    let total_of = |keep: &[u32], accs: &[Acc], slot: &[u32], extra: bool| -> Vec<Option<f64>> {
+        let mut v: Vec<Option<f64>> = keep.iter().map(|&i| accs[i as usize].value(m.agg)).collect();
+        if extra {
+            let n = keep.len() as u32;
+            v.push(Some(slot.iter().zip(accs).filter(|(s, _)| **s == n).filter_map(|(_, a)| a.value(m.agg)).sum()));
+        }
+        v
+    };
+    let keys = |k: &Keyed, keep: &[u32], extra: usize| -> Vec<Key> {
+        let mut v: Vec<Key> = keep.iter().map(|&i| k.keys[i as usize].clone()).collect();
+        if extra > 0 && merged {
+            v.push(Key::Rest(extra));
+        }
+        v
+    };
+    Ok(Cross {
+        rows: keys(&kr, &rk, rest_rows),
+        cols: keys(&kc, &ck, rest_cols),
+        cells: cells.into_iter().map(|a| a.map_or(empty, |a| a.value(m.agg))).collect(),
+        row_total: total_of(&rk, &ra, &rs, merged && rest_rows > 0),
+        col_total: total_of(&ck, &ca, &cs, merged && rest_cols > 0),
+        total: all.value(m.agg),
+        rest_rows,
+        rest_cols,
+        bucket: kr.bucket,
+        through: None,
+    })
 }
 
 /// 選んだ行を並べ替えて、先頭の limit 行の番号を返す（列が無ければ元の順）。
@@ -570,6 +793,58 @@ mod tests {
         assert_eq!(sorted_rows(&t, &all, Some(("重量", true)), 3), vec![2, 0, 1]);
         assert_eq!(sorted_rows(&t, &all, Some(("重量", false)), 6).last(), Some(&4), "値なしは最後");
         assert_eq!(time_span(&t, None, "開始"), Some((parse("2026-10-01 08:00").unwrap(), parse("2026-10-04 23:00").unwrap())));
+    }
+
+    #[test]
+    fn crosstab_ranks_both_ways_and_merges_the_rest() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        let x =
+            crosstab(&t, &all, Axis::Cat { column: "設備", top: 2 }, Axis::Cat { column: "ロット", top: 2 }, &Measure::count()).unwrap();
+        // 行: CR1(3)・BLANK(1)…は同数 1 が 3 つ（ANF・SL2・空白）なので名前の順で (空白) → ほか 2 件
+        assert_eq!(x.rows, vec![Key::Text("CR1".into()), Key::Text(BLANK.into()), Key::Rest(2)]);
+        // 列: ロット 1(2)・4(2) → ほか 2 件（2・3）
+        assert_eq!(x.cols, vec![Key::Text("1".into()), Key::Text("4".into()), Key::Rest(2)]);
+        assert_eq!(x.row(0), &[Some(2.), Some(1.), Some(0.)], "CR1 はロット 1 が 2・4 が 1");
+        assert_eq!(x.row(2), &[Some(0.), Some(1.), Some(1.)], "ANF(4)・SL2(2)");
+        assert_eq!(x.row_total, vec![Some(3.), Some(1.), Some(2.)]);
+        assert_eq!(x.col_total, vec![Some(2.), Some(2.), Some(2.)]);
+        assert_eq!(x.total, Some(6.));
+        assert_eq!(x.cells.iter().flatten().sum::<f64>(), 6.0, "升を足すと全部");
+        // 平均は足せないので、ほかは捨てて数だけ
+        let x = crosstab(
+            &t,
+            &all,
+            Axis::Cat { column: "設備", top: 1 },
+            Axis::Cat { column: "ロット", top: 9 },
+            &Measure::of(Agg::Mean, "重量"),
+        )
+        .unwrap();
+        assert_eq!((x.rows.len(), x.rest_rows), (1, 3));
+        assert_eq!(x.row_total, vec![Some(15.)]);
+    }
+
+    #[test]
+    fn crosstab_by_time_keeps_every_bucket() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        let row = Axis::Time { column: "開始", bucket: Some(Bucket::Day), span: None };
+        let x = crosstab(&t, &all, row, Axis::Cat { column: "設備", top: 9 }, &Measure::count()).unwrap();
+        assert_eq!(x.rows.len(), 4, "10/1〜10/4（10/3 は空いていても並べる）");
+        assert_eq!(x.row_total, vec![Some(2.), Some(1.), Some(0.), Some(3.)]);
+        assert!(x.row(2).iter().all(|v| *v == Some(0.)), "件数は空いた日を 0 で");
+        assert_eq!(x.bucket, Some(Bucket::Day));
+        let span = Some((parse("2026-09-29").unwrap(), parse("2026-10-06").unwrap()));
+        let x = crosstab(
+            &t,
+            &all,
+            Axis::Time { column: "開始", bucket: Some(Bucket::Day), span },
+            Axis::Cat { column: "設備", top: 9 },
+            &Measure::count(),
+        )
+        .unwrap();
+        assert_eq!(x.rows.len(), 7, "期間の頭から終わりまで");
+        assert!(Axis::of(&t, "開始", 5, None).is_ok_and(|a| matches!(a, Axis::Time { .. })));
     }
 
     #[test]

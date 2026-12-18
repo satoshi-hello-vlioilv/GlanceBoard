@@ -8,6 +8,7 @@ use crate::theme::{c, fs, pal, u};
 use crate::widgets::{Tone, btn, chip, heading, kind_mark, seg, seg_btn, tip};
 use gb_core::board::{Board, Panel, View};
 use gb_core::layout::{self, COLS, Rect};
+use gb_core::profile::ColumnStat;
 use gb_core::query::{Agg, Measure};
 use gb_core::table::Kind;
 use gb_core::time::Bucket;
@@ -37,6 +38,59 @@ fn column_chip(key: (&'static str, usize), name: &str, kind: Kind, on: bool, not
     .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
     .when(!on, |d| d.hover(|s| s.border_color(c(pal::ACC))))
     .when_some(note, |d, n| d.tooltip(tip(n)))
+}
+
+/// 項目に使える列（文字・整数・はい/いいえ。種類の少ない物を先に、番号らしい列は後ろ）。
+fn category_columns(d: &Data) -> Vec<(usize, &ColumnStat)> {
+    let mut v: Vec<_> = d.stats.iter().enumerate().filter(|(_, s)| matches!(s.kind, Kind::Text | Kind::Int | Kind::Bool)).collect();
+    v.sort_by_key(|(_, s)| (!s.categorical, s.identifier));
+    v
+}
+
+/// 項目の列の札の説明（種類の数）。
+fn distinct_note(s: &ColumnStat, top: usize) -> String {
+    if s.distinct <= top {
+        format!("{} 種類", s.distinct)
+    } else {
+        format!("{} 種類（多いので、多い順の上位だけ出します）", s.distinct)
+    }
+}
+
+/// 項目の列を 1 つ選ぶ札の並び。none: 「なし」の札の言葉（選ばない事もできるとき）。skip: 選べない列（もう一方で使っている）。
+#[allow(clippy::too_many_arguments)]
+fn pick_column(
+    key: &'static str,
+    cols: Vec<(usize, &ColumnStat)>,
+    current: Option<&str>,
+    skip: Option<&str>,
+    none: Option<&'static str>,
+    top: usize,
+    set: impl Fn(&mut Panel, Option<String>) + Clone + 'static,
+    id: u64,
+) -> Div {
+    let st = move |cx: &mut gpui::App, f: Box<dyn FnOnce(&mut Panel)>| state(cx).update(cx, |s, cx| s.update_panel(id, cx, f));
+    let mut w = wrap();
+    if let Some(label) = none {
+        let set = set.clone();
+        w = w.child(
+            chip((key, usize::MAX), label.to_string(), if current.is_none() { Tone::Info } else { Tone::Plain })
+                .cursor_pointer()
+                .when(current.is_none(), |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(current.is_some(), |d| d.hover(|s| s.border_color(c(pal::ACC))))
+                .on_click(move |_, _, cx| {
+                    let set = set.clone();
+                    st(cx, Box::new(move |p: &mut Panel| set(p, None)))
+                }),
+        );
+    }
+    w.children(cols.into_iter().filter(|(_, s)| Some(s.name.as_str()) != skip).map(|(i, s)| {
+        let on = current == Some(s.name.as_str());
+        let (name, set) = (s.name.clone(), set.clone());
+        column_chip((key, i), &s.name, s.kind, on, Some(distinct_note(s, top))).on_click(move |_, _, cx| {
+            let (name, set) = (name.clone(), set.clone());
+            st(cx, Box::new(move |p: &mut Panel| set(p, Some(name))))
+        })
+    }))
 }
 
 /// 数え方に合う最初の列（数の列を先に。番号らしい列は後ろ）。
@@ -76,11 +130,23 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         if off {
             tile.opacity(0.5).tooltip(tip("日時の列が無い表なので、推移は描けません"))
         } else {
+            // クロス集計へ替えるときは、行と列を先に選んでおく（空の表を見せない）
+            let cats: Vec<String> = category_columns(d).into_iter().filter(|(_, s)| s.categorical).map(|(_, s)| s.name.clone()).collect();
             tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).on_click(move |_, _, cx| {
+                let cats = cats.clone();
                 st(
                     cx,
                     Box::new(move |p: &mut Panel| {
                         if p.view != v {
+                            if v == View::Cross {
+                                let g = p.group.clone().or_else(|| cats.first().cloned());
+                                let sp = p
+                                    .split
+                                    .clone()
+                                    .filter(|s| Some(s) != g.as_ref())
+                                    .or_else(|| cats.iter().find(|c| Some(*c) != g.as_ref()).cloned());
+                                (p.group, p.split) = (g, sp);
+                            }
                             p.view = v;
                             p.size = v.default_size();
                             // 見せ方に合う大きさへ（左上はそのまま。当たった物は下へ押される）
@@ -131,29 +197,52 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
 
     // 何で分けるか
     let mut split = None;
+    let tops = |word: &'static str| {
+        div().flex().items_center().gap(u(8.)).child(heading(word)).child(seg().children([5usize, 10, 15, 20].into_iter().map(|n| {
+            seg_btn(("top", n), format!("{n} {}", if word == "本数" { "本" } else { "行" }), p.top == n)
+                .on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.top = n)))
+        })))
+    };
+    // 色分け（もう 1 つの項目で色を分ける。選ばなければ 1 色）
+    let colors = |skip: Option<&str>| {
+        section("色分け（もう 1 つの項目で色を分ける）")
+            .child(pick_column(
+                "scol",
+                category_columns(d),
+                p.split.as_deref(),
+                skip,
+                Some("なし（1 色）"),
+                gb_core::eval::SPLIT_TOP,
+                |p, v| p.split = v,
+                id,
+            ))
+            .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(format!(
+                "色は多い順に {} つまで（残りは灰の「ほか」）。色の見本を押すと、その値で絞れます",
+                gb_core::eval::SPLIT_TOP
+            )))
+    };
+    let mut colored = None;
     if p.view == View::Bar {
-        let mut v: Vec<_> = d.stats.iter().enumerate().filter(|(_, s)| matches!(s.kind, Kind::Text | Kind::Int | Kind::Bool)).collect();
-        v.sort_by_key(|(_, s)| (!s.categorical, s.identifier));
-        let cols = wrap().children(v.into_iter().map(|(i, s)| {
-            let on = p.group.as_deref() == Some(s.name.as_str());
-            let name = s.name.clone();
-            let note = if s.categorical {
-                format!("{} 種類", s.distinct)
-            } else {
-                format!("{} 種類（多いので、多い順の上位だけ出します）", s.distinct)
-            };
-            column_chip(("gcol", i), &s.name, s.kind, on, Some(note)).on_click(move |_, _, cx| {
-                let name = name.clone();
-                st(cx, Box::new(move |p: &mut Panel| p.group = Some(name)))
-            })
-        }));
-        let tops = seg().children([5usize, 10, 15, 20].into_iter().map(|n| {
-            seg_btn(("top", n), format!("{n} 本"), p.top == n).on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.top = n)))
-        }));
+        let cols = pick_column("gcol", category_columns(d), p.group.as_deref(), None, None, p.top, |p, v| p.group = v, id);
+        split = Some(section("何で分けるか（項目の列）").child(cols).child(tops("本数")));
+        colored = Some(colors(p.group.as_deref()));
+    }
+    if p.view == View::Cross {
+        // 行・列には日時の列も選べる（区切りでまとめる）
+        let mut cols = category_columns(d);
+        cols.extend(d.stats.iter().enumerate().filter(|(_, s)| s.kind == Kind::Time));
+        let rows = pick_column("xrow", cols.clone(), p.group.as_deref(), p.split.as_deref(), None, p.top, |p, v| p.group = v, id);
+        let heads =
+            pick_column("xcol", cols, p.split.as_deref(), p.group.as_deref(), None, gb_core::eval::CROSS_COLS, |p, v| p.split = v, id);
+        let swap = btn("swap", "⇅ 行と列を入れ替える")
+            .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| std::mem::swap(&mut p.group, &mut p.split))));
         split = Some(
-            section("何で分けるか（項目の列）")
-                .child(cols)
-                .child(div().flex().items_center().gap(u(8.)).child(heading("本数")).child(tops)),
+            section("行（縦に並べる項目）")
+                .child(rows)
+                .child(tops("行の数"))
+                .child(div().pt(u(8.)).child(heading("列（横に並べる項目）")))
+                .child(heads)
+                .child(div().flex().child(swap)),
         );
     }
     if p.view.needs_time() {
@@ -170,6 +259,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             );
         }
         split = Some(section(&format!("区切り（{}）", b.time_column.clone().unwrap_or_default())).child(s));
+        colored = Some(colors(None));
     }
     if p.view == View::Table {
         let shown: Vec<String> =
@@ -273,6 +363,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 .child(section("何で見せるか").child(views))
                 .child(what)
                 .children(split)
+                .children(colored)
                 .child(name)
                 .child(place),
         )

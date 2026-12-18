@@ -3,7 +3,8 @@
 //! 決め:
 //! - 目盛りは 0 から（棒の長さで比べるので、途中から始めない）。区切りは切りの良い数（1・2・2.5・5 × 10ⁿ）。
 //! - 日付の字は多くて 8 つ（重ならない）。どの棒も、指を乗せれば日付と値が出る。
-//! - 色は主の色 1 つ（同じ数え方の棒を色で分けない）。
+//! - 色は主の色 1 つ（同じ数え方の棒を色で分けない）。色分けを選んだときだけ、項目ごとに色を変える
+//!   （縦棒は積み上げ = 高さが全体の量のまま、線は項目ごとに 1 本。凡例はパネルが上に出す）。
 //! - 最後の区切りがまだ途中（最新の日の朝まで など）なら、その棒・線は淡く描く。途中の小さな値を「落ちた」と読ませない
 //!   （目は濃さの違いを先に拾う。淡い = まだ決まっていない、と言葉でも控えに添える）。
 
@@ -21,10 +22,20 @@ pub fn value_text(v: Option<f64>, ratio: bool) -> String {
     }
 }
 
+/// 推移の 1 本（色分けなら項目ごと。無ければ 1 本だけ）。
+pub struct Line {
+    pub name: String,
+    /// 値が無い区切りは None（線はそこで切る。縦棒は 0）
+    pub values: Vec<Option<f64>>,
+    pub color: u32,
+    /// 絞り込みで選ばれていない項目（淡く描く）
+    pub soft: bool,
+}
+
 /// 推移の点（字・値）。
 pub struct Points {
     pub labels: Vec<String>,
-    pub values: Vec<f64>,
+    pub lines: Vec<Line>,
     pub ratio: bool,
     /// 指を乗せたときの値の後ろの言葉（「件」など）
     pub unit: String,
@@ -47,24 +58,35 @@ fn ticks(values: &[f64], ratio: bool) -> (f64, Vec<f64>) {
 
 const AXIS_W: f32 = 48.0;
 
-/// 推移（縦棒 or 折れ線）。
+/// 縦棒の積み上げの高さ（区切りごとの合計）。
+fn stacks(lines: &[Line], n: usize) -> Vec<f64> {
+    (0..n).map(|i| lines.iter().map(|l| l.values[i].unwrap_or(0.0).max(0.0)).sum()).collect()
+}
+
+/// 推移（縦棒 or 折れ線）。線が 2 本以上なら、縦棒は積み上げ・線は項目ごと。
 pub fn trend(id: SharedString, p: Points, line: bool) -> AnyElement {
-    let n = p.values.len();
-    if n == 0 {
+    let n = p.labels.len();
+    if n == 0 || p.lines.is_empty() {
         return empty("この期間にはデータがありません").into_any_element();
     }
-    let (top, tick) = ticks(&p.values, p.ratio);
-    let vals = p.values.clone();
+    let heights: Vec<f64> =
+        if line { p.lines.iter().flat_map(|l| l.values.iter().flatten().copied()).collect() } else { stacks(&p.lines, n) };
+    let (top, tick) = ticks(&heights, p.ratio);
     let partial = p.through.is_some();
     let fracs = tick_frac(top, &tick);
+    let paint: Vec<(Vec<Option<f64>>, gpui::Hsla)> =
+        p.lines.iter().map(|l| (l.values.clone(), if l.soft { alpha(l.color, 0.28) } else { c(l.color) })).collect();
     let plot = canvas(
         |_, _, _| {},
         move |b, _, window, _| {
             grid_lines(b, &fracs, window);
             if line {
-                paint_line(b, &vals, top, partial, window);
+                let fill = paint.len() == 1;
+                for (vals, ink) in &paint {
+                    paint_line(b, vals, top, partial, *ink, fill, window);
+                }
             } else {
-                paint_columns(b, &vals, top, partial, window);
+                paint_columns(b, &paint, top, partial, window);
             }
         },
     )
@@ -73,8 +95,21 @@ pub fn trend(id: SharedString, p: Points, line: bool) -> AnyElement {
     .left_0()
     .size_full();
     // 指を乗せる所（棒ごと）
+    let unit = if p.ratio { "" } else { p.unit.as_str() };
     let hover = div().absolute().top_0().left_0().size_full().flex().children((0..n).map(|i| {
-        let mut t = format!("{}　{}{}", p.labels[i], value_text(Some(p.values[i]), p.ratio), if p.ratio { "" } else { p.unit.as_str() });
+        let mut t = match p.lines.as_slice() {
+            [one] => format!("{}　{}{unit}", p.labels[i], value_text(one.values[i], p.ratio)),
+            many => {
+                let mut t = p.labels[i].clone();
+                if !line {
+                    t.push_str(&format!("　計 {}{unit}", value_text(Some(heights[i]), p.ratio)));
+                }
+                for l in many.iter().rev().filter(|l| l.values[i].is_some()) {
+                    t.push_str(&format!("\n■ {}　{}{unit}", l.name, value_text(l.values[i], p.ratio)));
+                }
+                t
+            }
+        };
         if let (true, Some(th)) = (i + 1 == n, &p.through) {
             t.push_str(&format!("\n{th} までのデータ（この区切りはまだ途中）"));
         }
@@ -131,52 +166,84 @@ fn is_partial(i: usize, n: usize, partial: bool) -> bool {
     partial && i + 1 == n
 }
 
-fn paint_columns(b: Bounds<Pixels>, vals: &[f64], top: f64, partial: bool, window: &mut Window) {
-    let n = vals.len() as f32;
-    let slot = f32::from(b.size.width) / n;
+/// 縦棒（積み上げ。下から線の順に重ねる。角は一番上だけ丸める）。途中の区切りは淡く・縁取り。
+fn paint_columns(b: Bounds<Pixels>, lines: &[(Vec<Option<f64>>, gpui::Hsla)], top: f64, partial: bool, window: &mut Window) {
+    let n = lines.first().map_or(0, |l| l.0.len());
+    let slot = f32::from(b.size.width) / n as f32;
     let w = (slot * 0.68).clamp(1.0, 48.0);
-    for (i, &v) in vals.iter().enumerate() {
-        if v <= 0.0 {
-            continue;
-        }
-        let h = (v / top) as f32 * f32::from(b.size.height);
+    let r = px((w / 6.0).min(3.0));
+    let scale = f32::from(b.size.height) / top as f32;
+    for i in 0..n {
+        let soft = is_partial(i, n, partial);
         let x = b.origin.x + px(slot * i as f32 + (slot - w) / 2.0);
-        let y = b.origin.y + b.size.height - px(h);
-        let r = px((w / 6.0).min(3.0));
-        let soft = is_partial(i, vals.len(), partial);
-        let quad = gpui::fill(Bounds::new(point(x, y), gpui::size(px(w), px(h))), c(if soft { pal::DATA_SOFT } else { pal::DATA }))
-            .corner_radii(gpui::Corners { top_left: r, top_right: r, bottom_left: px(0.), bottom_right: px(0.) });
-        window.paint_quad(if soft { quad.border_widths(px(1.)).border_color(c(pal::DATA)) } else { quad });
+        let last = lines.iter().rposition(|(v, _)| v[i].is_some_and(|x| x > 0.0));
+        let mut base = 0.0f32;
+        for (k, (vals, ink)) in lines.iter().enumerate() {
+            let v = vals[i].unwrap_or(0.0);
+            if v <= 0.0 {
+                continue;
+            }
+            let h = v as f32 * scale;
+            let y = b.origin.y + b.size.height - px(base + h);
+            base += h;
+            let round = if Some(k) == last { r } else { px(0.) };
+            let fill = if soft { gpui::Hsla { a: ink.a * 0.3, ..*ink } } else { *ink };
+            let quad = gpui::fill(Bounds::new(point(x, y), gpui::size(px(w), px(h))), fill).corner_radii(gpui::Corners {
+                top_left: round,
+                top_right: round,
+                bottom_left: px(0.),
+                bottom_right: px(0.),
+            });
+            window.paint_quad(if soft { quad.border_widths(px(1.)).border_color(*ink) } else { quad });
+            // 積み上げの境に白い細線（隣の色と溶けない）
+            if lines.len() > 1 && h > 2.0 {
+                window.paint_quad(gpui::fill(Bounds::new(point(x, y), gpui::size(px(w), px(1.))), c(pal::PANE)));
+            }
+        }
     }
 }
 
-fn paint_line(b: Bounds<Pixels>, vals: &[f64], top: f64, partial: bool, window: &mut Window) {
+/// 折れ線 1 本（値の無い区切りで切る）。fill: 下を淡く塗る（1 本だけのとき。何本も塗ると重なって読めない）。
+fn paint_line(b: Bounds<Pixels>, vals: &[Option<f64>], top: f64, partial: bool, ink: gpui::Hsla, fill: bool, window: &mut Window) {
     let n = vals.len();
     let fx = |i: usize| (i as f32 + 0.5) / n as f32;
     let fy = |v: f64| (v / top) as f32;
-    if n > 1 {
-        // 下を淡く塗る（線の下の量が分かる）
-        let mut area = PathBuilder::fill();
-        area.move_to(at(b, fx(0), 0.0));
-        for (i, &v) in vals.iter().enumerate() {
-            area.line_to(at(b, fx(i), fy(v)));
+    let faint = gpui::Hsla { a: ink.a * 0.35, ..ink };
+    // 値のある区切りが続く所ごとに描く
+    let mut runs: Vec<Vec<usize>> = vec![];
+    for (i, v) in vals.iter().enumerate() {
+        match (v, runs.last_mut()) {
+            (Some(_), Some(r)) if r.last() == Some(&(i.wrapping_sub(1))) => r.push(i),
+            (Some(_), _) => runs.push(vec![i]),
+            _ => {}
         }
-        area.line_to(at(b, fx(n - 1), 0.0));
-        area.close();
-        if let Ok(p) = area.build() {
-            window.paint_path(p, alpha(pal::DATA, 0.10));
+    }
+    let y = |i: usize| vals[i].unwrap_or(0.0);
+    for run in runs.iter().filter(|r| r.len() > 1) {
+        if fill {
+            let mut area = PathBuilder::fill();
+            area.move_to(at(b, fx(run[0]), 0.0));
+            for &i in run {
+                area.line_to(at(b, fx(i), fy(y(i))));
+            }
+            area.line_to(at(b, fx(*run.last().unwrap()), 0.0));
+            area.close();
+            if let Ok(p) = area.build() {
+                window.paint_path(p, gpui::Hsla { a: ink.a * 0.10, ..ink });
+            }
         }
         // 決まった所までは濃く、途中の区切りへ向かう最後の 1 本は淡く
-        let solid = if partial { n - 1 } else { n };
-        stroke(&(0..solid).map(|i| at(b, fx(i), fy(vals[i]))).collect::<Vec<_>>(), px(2.), c(pal::DATA), window);
-        if partial {
-            stroke(&[at(b, fx(n - 2), fy(vals[n - 2])), at(b, fx(n - 1), fy(vals[n - 1]))], px(2.), alpha(pal::DATA, 0.35), window);
+        let cut = if partial && run.last() == Some(&(n - 1)) { run.len() - 1 } else { run.len() };
+        stroke(&run[..cut].iter().map(|&i| at(b, fx(i), fy(y(i)))).collect::<Vec<_>>(), px(2.), ink, window);
+        if cut < run.len() {
+            stroke(&[at(b, fx(n - 2), fy(y(n - 2))), at(b, fx(n - 1), fy(y(n - 1)))], px(2.), faint, window);
         }
     }
     if n <= 40 {
-        for (i, &v) in vals.iter().enumerate() {
+        for (i, v) in vals.iter().enumerate() {
+            let Some(v) = *v else { continue };
             let q = at(b, fx(i), fy(v));
-            let ink = if is_partial(i, n, partial) { alpha(pal::DATA, 0.45) } else { c(pal::DATA) };
+            let ink = if is_partial(i, n, partial) { faint } else { ink };
             window.paint_quad(
                 gpui::fill(Bounds::new(point(q.x - px(3.), q.y - px(3.)), gpui::size(px(6.), px(6.))), c(pal::PANE))
                     .corner_radii(px(3.))

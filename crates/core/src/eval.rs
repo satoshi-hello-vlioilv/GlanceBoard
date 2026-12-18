@@ -1,12 +1,16 @@
 //! ボードの答え（パネルごとに、見せる数と字）。画面は裏の糸でこれを呼び、答えだけを描く。
 
 use crate::board::{Board, Panel, View};
-use crate::query::{self, Cond, Filter, Measure, Series};
+use crate::query::{self, Axis, Cond, Cross, Filter, Key, Measure, Series};
 use crate::table::{Data, Kind, Table};
 use crate::time::Bucket;
 
 /// 明細の表に出す行の上限（それより多いときは「ほか n 行」）。
 pub const TABLE_LIMIT: usize = 200;
+/// 色分けの色の数（人が色だけで見分けられるのは 6〜7 ほど。残りは灰の「ほか」にまとめる）。
+pub const SPLIT_TOP: usize = 6;
+/// クロス集計の列の数（横に読める数。残りは「ほか」）。
+pub const CROSS_COLS: usize = 12;
 
 /// 数字のパネルの答え。
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +41,11 @@ pub enum Out {
     Kpi(Kpi),
     Series {
         series: Series,
+        ratio: bool,
+    },
+    /// 2 つの項目で数えた表（色分けの棒・線、クロス集計）
+    Cross {
+        cross: Cross,
         ratio: bool,
     },
     Rows(Rows),
@@ -84,7 +93,11 @@ pub fn cell(t: &Table, col: usize, r: usize) -> String {
 /// 最後の区切りが途中までなら、データの最新の時刻（Series::through）。
 /// 最新の時刻がその区切りの頭ちょうど（日付だけの列など）なら、途中とはみなさない。
 fn through(s: &Series, latest: Option<i64>) -> Option<i64> {
-    let (bk, Some(query::Key::Time(last)), Some(l)) = (s.bucket?, s.keys.last(), latest) else { return None };
+    through_of(s.bucket, s.keys.last(), latest)
+}
+
+fn through_of(bucket: Option<Bucket>, last: Option<&Key>, latest: Option<i64>) -> Option<i64> {
+    let (bk, Some(Key::Time(last)), Some(l)) = (bucket?, last, latest) else { return None };
     (bk.floor(l) == *last && l > *last && l + 1 < bk.next(*last)).then_some(l)
 }
 
@@ -124,7 +137,31 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], cx: &Ctx) -> Out {
             }
             View::Bar => {
                 let g = p.group.as_deref().ok_or("項目の列を選んでください（組む窓の「項目」）")?;
-                Out::Series { series: query::by_category(t, &rows, g, &p.measure, p.top)?, ratio }
+                match p.split.as_deref() {
+                    Some(sp) => {
+                        let (row, col) = (Axis::Cat { column: g, top: p.top }, Axis::Cat { column: sp, top: SPLIT_TOP });
+                        Out::Cross { cross: query::crosstab(t, &rows, row, col, &p.measure)?, ratio }
+                    }
+                    None => Out::Series { series: query::by_category(t, &rows, g, &p.measure, p.top)?, ratio },
+                }
+            }
+            View::Cross => {
+                let g = p.group.as_deref().ok_or("行の項目を選んでください（組む欄の「行」）")?;
+                let sp = p.split.as_deref().ok_or("列の項目を選んでください（組む欄の「列」）")?;
+                let (row, col) = (Axis::of(t, g, p.top, p.bucket)?, Axis::of(t, sp, CROSS_COLS, p.bucket)?);
+                let mut cross = query::crosstab(t, &rows, row, col, &p.measure)?;
+                cross.through = through_of(cross.bucket, cross.rows.last(), cx.latest);
+                Out::Cross { cross, ratio }
+            }
+            View::Column | View::Line if p.split.is_some() => {
+                let tc = time.ok_or("このボードに日時の列がありません（ボードの設定で日時の列を選ぶと、推移を描けます）")?;
+                // 期間を決めているときは、期間の頭からデータの最新の時刻の区切りまで（色分けの無い推移と同じ）
+                let span = range.filter(|_| p.measure.agg.additive()).map(|(a, z)| (a, cx.latest.map_or(z, |l| z.min(l + 1))));
+                let row = Axis::Time { column: tc, bucket: p.bucket, span };
+                let col = Axis::Cat { column: p.split.as_deref().unwrap_or_default(), top: SPLIT_TOP };
+                let mut cross = query::crosstab(t, &rows, row, col, &p.measure)?;
+                cross.through = through_of(cross.bucket, cross.rows.last(), cx.latest);
+                Out::Cross { cross, ratio }
             }
             View::Column | View::Line => {
                 let tc = time.ok_or("このボードに日時の列がありません（ボードの設定で日時の列を選ぶと、推移を描けます）")?;
@@ -169,7 +206,6 @@ fn spark_bucket(span: i64) -> Bucket {
 
 /// 期間の頭から終わりまで、空いた区切りを 0 で足す。
 fn pad(s: Series, b: Bucket, from: i64, to: i64) -> Series {
-    use crate::query::Key;
     let have: std::collections::HashMap<i64, Option<f64>> =
         s.keys.iter().zip(&s.values).filter_map(|(k, v)| if let Key::Time(t) = k { Some((*t, *v)) } else { None }).collect();
     let mut out = Series { bucket: Some(b), ..Default::default() };
@@ -182,6 +218,18 @@ fn pad(s: Series, b: Bucket, from: i64, to: i64) -> Series {
         guard += 1;
     }
     out
+}
+
+/// パネルが項目として描く列（ボード全体の絞り込みのうち、これらの列の物はそのパネルでは外す）。
+pub fn own_columns(p: &Panel) -> Vec<&str> {
+    let mut v: Vec<&str> = match p.view {
+        View::Bar | View::Cross => p.group.iter().chain(&p.split).map(String::as_str).collect(),
+        View::Column | View::Line => p.split.iter().map(String::as_str).collect(),
+        View::Kpi | View::Table => vec![],
+    };
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// ボードを数える。
@@ -217,20 +265,20 @@ pub fn eval(t: &Table, b: &Board) -> BoardOut {
         None
     };
     out.rows = base.len();
-    // 項目ごとの横棒は、自分の列の絞り込みを外して数える（押した棒のほかも見え、続けて押せる。押した棒は画面が琥珀で示す）
-    let mut own: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
-    for g in b.on_page(b.page).filter(|p| p.view == View::Bar).filter_map(|p| p.group.as_deref()) {
-        if !own.contains_key(g) && slicers.iter().any(|f| f.column == g) {
-            let mut f: Vec<Filter> = slicers.iter().filter(|f| f.column != g).cloned().collect();
+    // 項目で分けるパネルは、自分の項目の列の絞り込みを外して数える（押した項目のほかも見え、続けて押せる。押した物は画面が琥珀で示す）
+    let mut own: std::collections::HashMap<Vec<&str>, Vec<u32>> = std::collections::HashMap::new();
+    for cols in b.on_page(b.page).map(own_columns) {
+        if !own.contains_key(&cols) && slicers.iter().any(|f| cols.contains(&f.column.as_str())) {
+            let mut f: Vec<Filter> = slicers.iter().filter(|f| !cols.contains(&f.column.as_str())).cloned().collect();
             f.extend(period_filter(b, out.range));
-            own.insert(g, query::select(t, &f).unwrap_or_default());
+            own.insert(cols, query::select(t, &f).unwrap_or_default());
         }
     }
     // 数えるのは見ているページのパネルだけ（ページを増やしても遅くならない）
     out.panels = b
         .on_page(b.page)
         .map(|p| {
-            let rows = p.group.as_deref().filter(|_| p.view == View::Bar).and_then(|g| own.get(g)).unwrap_or(&base);
+            let rows = own.get(&own_columns(p)).unwrap_or(&base);
             let cx = Ctx { prev: prev_rows.as_deref(), range: out.range, latest: out.latest };
             (p.id, panel_out(t, b, p, rows, &cx))
         })
@@ -328,6 +376,38 @@ mod tests {
         let t = crate::sample::table(1000, parse("2026-10-02 12:00").unwrap());
         assert!(is_ratio(&t, &Measure::of(Agg::Mean, "良品")));
         assert!(!is_ratio(&t, &Measure::of(Agg::Mean, "重量kg")));
+    }
+
+    /// 色分け・クロス集計は 2 つの項目で数え、項目の列の絞り込みはそのパネルでは外す（ほかの値も見えて、続けて押せる）。
+    #[test]
+    fn split_panels_count_by_two_columns() {
+        let t = crate::sample::table(3000, parse("2026-10-02 12:00").unwrap());
+        let mut b = board(&t);
+        let bar = b.panels.iter().position(|p| p.view == View::Bar && p.group.as_deref() == Some("設備")).unwrap();
+        b.panels[bar].split = Some("工程".into());
+        let col = b.panels.iter().position(|p| p.view == View::Column).unwrap();
+        b.panels[col].split = Some("設備".into());
+        let mut x = Panel::new(b.next_panel_id(), View::Cross, Measure::count());
+        (x.group, x.split) = (Some("設備".into()), Some("工程".into()));
+        b.panels.push(x.clone());
+        b.settle();
+        b.toggle_value("工程", "焼鈍");
+        let o = eval(&t, &b);
+        assert!(o.rows > 0);
+        let find = |id: u64| o.panels.iter().find(|(i, _)| *i == id).map(|(_, o)| o).unwrap();
+        let Out::Cross { cross: c, .. } = find(b.panels[bar].id) else { panic!("{:?}", find(b.panels[bar].id)) };
+        assert!(c.cols.len() > 1, "工程の絞り込みは、工程で色分けしたパネルでは外す");
+        assert_eq!(c.cols.iter().filter(|k| k.is_value()).count(), c.cols.len().min(SPLIT_TOP));
+        let Out::Cross { cross: c, .. } = find(b.panels[col].id) else { panic!() };
+        assert_eq!(c.rows.len(), 30, "推移の色分けも期間の 30 日をすべて");
+        assert_eq!(c.through, o.latest);
+        let sum: f64 = c.cells.iter().flatten().sum();
+        assert_eq!(sum, o.rows as f64, "設備の色分けは、工程で絞った行をすべて数える");
+        let Out::Cross { cross: c, .. } = find(x.id) else { panic!() };
+        assert!(c.total.unwrap() > o.rows as f64, "クロス集計も工程の絞り込みを外す");
+        assert!(c.rows.len() > 1 && c.cols.len() > 1);
+        assert_eq!(own_columns(&x), vec!["工程", "設備"]);
+        assert!(b.panels[bar].title().contains("工程別"));
     }
 
     /// 数えるのは見ているページのパネルだけ（ページを増やしても遅くならない）。

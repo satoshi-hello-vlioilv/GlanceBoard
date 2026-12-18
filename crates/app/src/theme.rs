@@ -33,6 +33,9 @@ pub mod pal {
     pub const PICK_SOFT: u32 = 0xfff6e3;
     pub const PICK_LINE: u32 = 0xf6d38c;
     pub const PICK_INK: u32 = 0x8a4b06;
+    /// 色分けの色（6 つまで。藍から始め、寒色と暖色を交互に並べて隣どうしを見分けやすく。
+    /// 琥珀〈絞っている印〉と赤〈直してほしい〉は使わない。白の上で 4:1 以上）
+    pub const SERIES: [u32; 6] = [DATA, 0xc2417f, 0x0f8b84, 0x9a6232, 0x2b7bbf, 0x5a8a1e];
     // 「その他」・空白（灰）
     pub const REST: u32 = 0xb7bdc9;
     // 止まった・直してほしい（赤は文字と線だけ）
@@ -166,5 +169,9 @@ mod tests {
             assert!(ratio(f, PANE) >= 2.0, "{n} が白の上で薄すぎます: {:.2}", ratio(f, PANE));
         }
         assert!(ratio(DATA, PANE) >= 3.0, "データの色は 3:1 以上");
+        for (i, &f) in SERIES.iter().enumerate() {
+            assert!(ratio(f, PANE) >= 4.0, "色分けの {i} 番目が白の上で薄い: {:.2}", ratio(f, PANE));
+            assert!(f != PICK && f != BAD, "色分けに琥珀・赤は使わない");
+        }
     }
 }
