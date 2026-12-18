@@ -30,6 +30,8 @@ gpui-kit-assets = { version = "=0.13.0", default-features = false, features = ["
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
 
 [dev-dependencies]
+# 起動の流れの試験（tests/startup.rs）: 窓を出さない試験用の GPUI
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 # 撮影の道具（examples/shoot.rs）: 窓を出さずに描いて PNG にする
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }
 gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.16" }
