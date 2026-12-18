@@ -12,14 +12,16 @@ const CRATES: [(&str, &str); 2] =
 /// [workspace.package] の version（release.yml の取り出しと同じ決まり）。
 fn workspace_version() -> Option<&'static str> {
     let part = WORKSPACE.split("[workspace.package]").nth(1)?;
-    let part = part.split("\n[").next()?;
+    let part = part.split("\n[").next()?; // \r\n でも「\n[」で切れる
     part.lines().find_map(|l| l.trim().strip_prefix("version")?.trim().strip_prefix('=')).map(|v| v.trim().trim_matches('"'))
 }
 
-/// Cargo.lock の、その名前の package の版。
-fn locked_version(name: &str) -> Option<&'static str> {
-    let at = LOCK.find(&format!("name = \"{name}\"\n"))?;
-    LOCK[at..].lines().nth(1)?.strip_prefix("version = ")?.trim_matches('"').into()
+/// Cargo.lock の、その名前の package の版（行ごとに読む。Windows で取り出すと行の終わりが \r\n になる）。
+fn locked_version<'a>(lock: &'a str, name: &str) -> Option<&'a str> {
+    let want = format!("name = \"{name}\"");
+    let mut lines = lock.lines().map(str::trim);
+    lines.find(|l| *l == want)?;
+    lines.next()?.strip_prefix("version = ").map(|v| v.trim_matches('"'))
 }
 
 #[test]
@@ -31,7 +33,7 @@ fn every_place_reads_the_same_version() {
             toml.lines().any(|l| l.trim() == "version.workspace = true"),
             "{name} の Cargo.toml は version.workspace = true にしてください"
         );
-        assert_eq!(locked_version(name), Some(v), "Cargo.lock の {name} が {v} ではありません（cargo build で書き直してください）");
+        assert_eq!(locked_version(LOCK, name), Some(v), "Cargo.lock の {name} が {v} ではありません（cargo build で書き直してください）");
     }
 }
 
@@ -64,6 +66,16 @@ fn newest_section_is_this_version() {
 #[test]
 fn label_matches_release_tag_form() {
     assert_eq!(gb_ui::VERSION_LABEL, format!("v{}", gb_ui::VERSION));
+}
+
+/// Windows で取り出した形（行の終わりが \r\n）でも読める。
+#[test]
+fn lock_lines_are_read_whatever_the_line_ends() {
+    let lf = LOCK.replace("\r\n", "\n");
+    let crlf = lf.replace('\n', "\r\n");
+    for lock in [&lf, &crlf] {
+        assert_eq!(locked_version(lock, "glanceboard"), Some(gb_ui::VERSION));
+    }
 }
 
 #[test]
