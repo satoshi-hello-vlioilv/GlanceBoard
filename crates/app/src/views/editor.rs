@@ -93,6 +93,13 @@ fn pick_column(
     }))
 }
 
+/// 散布図に使える数の列（番号らしい列は後ろ）。
+fn number_columns(d: &Data) -> Vec<(usize, &ColumnStat)> {
+    let mut v: Vec<_> = d.stats.iter().enumerate().filter(|(_, s)| s.kind.is_numeric()).collect();
+    v.sort_by_key(|(_, s)| s.identifier);
+    v
+}
+
 /// 数え方に合う最初の列（数の列を先に。番号らしい列は後ろ）。
 fn first_fit(d: &Data, agg: Agg) -> Option<String> {
     let mut v: Vec<_> = d.stats.iter().filter(|s| agg.fits(s.kind)).collect();
@@ -130,10 +137,11 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         if off {
             tile.opacity(0.5).tooltip(tip("日時の列が無い表なので、推移は描けません"))
         } else {
-            // クロス集計へ替えるときは、行と列を先に選んでおく（空の表を見せない）
+            // クロス集計・散布図・スライサーへ替えるときは、使う列を先に選んでおく（空のパネルを見せない）
             let cats: Vec<String> = category_columns(d).into_iter().filter(|(_, s)| s.categorical).map(|(_, s)| s.name.clone()).collect();
+            let nums: Vec<String> = number_columns(d).into_iter().map(|(_, s)| s.name.clone()).collect();
             tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).on_click(move |_, _, cx| {
-                let cats = cats.clone();
+                let (cats, nums) = (cats.clone(), nums.clone());
                 st(
                     cx,
                     Box::new(move |p: &mut Panel| {
@@ -146,6 +154,17 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                                     .filter(|s| Some(s) != g.as_ref())
                                     .or_else(|| cats.iter().find(|c| Some(*c) != g.as_ref()).cloned());
                                 (p.group, p.split) = (g, sp);
+                            }
+                            if v == View::Scatter {
+                                let y = p.measure.column.clone().filter(|c| nums.contains(c)).or_else(|| nums.first().cloned());
+                                p.x = p.x.clone().filter(|c| nums.contains(c) && Some(c) != y.as_ref());
+                                p.x = p.x.clone().or_else(|| nums.iter().find(|c| Some(*c) != y.as_ref()).cloned());
+                                p.measure = Measure { agg: Agg::Mean, column: y };
+                                p.split = p.split.clone().filter(|s| cats.contains(s));
+                            }
+                            if v == View::Slicer {
+                                p.group = p.group.clone().filter(|g| cats.contains(g)).or_else(|| cats.first().cloned());
+                                p.split = None;
                             }
                             p.view = v;
                             p.size = v.default_size();
@@ -180,6 +199,8 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         })
     }));
     let mut what = section("何を数えるか").child(aggs);
+    // 散布図は行ごとの値、スライサーは件数なので、数え方は選ばせない
+    let counts = !matches!(p.view, View::Scatter | View::Slicer);
     if p.measure.agg.needs_column() {
         let cols = wrap().children(d.stats.iter().enumerate().filter(|(_, s)| p.measure.agg.fits(s.kind)).map(|(i, s)| {
             let on = p.measure.column.as_deref() == Some(s.name.as_str());
@@ -260,6 +281,49 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         }
         split = Some(section(&format!("区切り（{}）", b.time_column.clone().unwrap_or_default())).child(s));
         colored = Some(colors(None));
+    }
+    if p.view == View::Scatter {
+        let mut xs = number_columns(d);
+        xs.extend(d.stats.iter().enumerate().filter(|(_, s)| s.kind == Kind::Time));
+        let pick_num = |key: &'static str, cols: Vec<(usize, &ColumnStat)>, current: Option<&str>, set: fn(&mut Panel, String)| {
+            wrap().children(cols.into_iter().map(move |(i, s)| {
+                let on = current == Some(s.name.as_str());
+                let name = s.name.clone();
+                column_chip((key, i), &s.name, s.kind, on, None).on_click(move |_, _, cx| {
+                    let name = name.clone();
+                    st(cx, Box::new(move |p: &mut Panel| set(p, name)))
+                })
+            }))
+        };
+        let swap = btn("xy-swap", "⇅ 横と縦を入れ替える").on_click(move |_, _, cx| {
+            st(
+                cx,
+                Box::new(|p: &mut Panel| {
+                    if p.x.as_deref().is_some_and(|x| !x.is_empty()) {
+                        std::mem::swap(&mut p.x, &mut p.measure.column);
+                    }
+                }),
+            )
+        });
+        split = Some(
+            section("横（X）")
+                .child(pick_num("sx", xs, p.x.as_deref(), |p, v| p.x = Some(v)))
+                .child(div().pt(u(8.)).child(heading("縦（Y）")))
+                .child(pick_num("sy", number_columns(d), p.measure.column.as_deref(), |p, v| p.measure.column = Some(v)))
+                .child(div().flex().child(swap))
+                .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(format!(
+                    "1 点が 1 行。{} 点より多いときは等しい間隔で間引き、直線と相関は全部の行で引きます",
+                    gb_core::fmt::number(gb_core::query::SCATTER_MAX as f64)
+                ))),
+        );
+        colored = Some(colors(None));
+    }
+    if p.view == View::Slicer {
+        let cols =
+            pick_column("slcol", category_columns(d), p.group.as_deref(), None, None, gb_core::eval::SLICER_TOP, |p, v| p.group = v, id);
+        split = Some(section("絞る項目").child(cols).child(
+            div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child("値を押すと、ボード全体がその値で絞られます（いくつでも選べます）"),
+        ));
     }
     if p.view == View::Table {
         let shown: Vec<String> =
@@ -361,7 +425,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 .px(u(18.))
                 .pt(u(16.))
                 .child(section("何で見せるか").child(views))
-                .child(what)
+                .when(counts, |d| d.child(what))
                 .children(split)
                 .children(colored)
                 .child(name)

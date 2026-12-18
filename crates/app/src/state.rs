@@ -417,6 +417,11 @@ impl AppState {
         });
     }
 
+    /// その列の絞り込みをすべて外す（スライサーの「すべて」）。
+    pub fn clear_column(&mut self, column: &str, cx: &mut Context<Self>) {
+        self.edit(cx, |b| b.clear_column(column));
+    }
+
     pub fn clear_slicers(&mut self, cx: &mut Context<Self>) {
         self.edit(cx, |b| b.slicers.clear());
     }

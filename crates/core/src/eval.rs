@@ -11,6 +11,8 @@ pub const TABLE_LIMIT: usize = 200;
 pub const SPLIT_TOP: usize = 6;
 /// クロス集計の列の数（横に読める数。残りは「ほか」）。
 pub const CROSS_COLS: usize = 12;
+/// スライサーに並べる値の数の上限（多い順。これより多い列は「＋ 絞る」の探す欄で）。
+pub const SLICER_TOP: usize = 200;
 
 /// 数字のパネルの答え。
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +50,8 @@ pub enum Out {
         cross: Cross,
         ratio: bool,
     },
+    /// 散布図の点
+    Points(query::Scatter),
     Rows(Rows),
     /// 描けない訳（列が無い・数え方が合わない など。直し方が分かる字で）
     Problem(String),
@@ -174,6 +178,15 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], cx: &Ctx) -> Out {
                 s.through = through(&s, cx.latest);
                 Out::Series { series: s, ratio }
             }
+            View::Scatter => {
+                let x = p.x.as_deref().ok_or("横の列を選んでください（組む欄の「横」）")?;
+                let y = p.measure.column.as_deref().ok_or("縦の列を選んでください（組む欄の「縦」）")?;
+                Out::Points(query::scatter(t, &rows, x, y, p.split.as_deref().map(|s| (s, SPLIT_TOP)), query::SCATTER_MAX)?)
+            }
+            View::Slicer => {
+                let g = p.group.as_deref().ok_or("絞る項目の列を選んでください（組む欄の「項目」）")?;
+                Out::Series { series: query::by_category(t, &rows, g, &Measure::count(), SLICER_TOP)?, ratio: false }
+            }
             View::Table => {
                 let names: Vec<String> =
                     if p.columns.is_empty() { t.columns.iter().take(8).map(|c| c.name.clone()).collect() } else { p.columns.clone() };
@@ -224,7 +237,8 @@ fn pad(s: Series, b: Bucket, from: i64, to: i64) -> Series {
 pub fn own_columns(p: &Panel) -> Vec<&str> {
     let mut v: Vec<&str> = match p.view {
         View::Bar | View::Cross => p.group.iter().chain(&p.split).map(String::as_str).collect(),
-        View::Column | View::Line => p.split.iter().map(String::as_str).collect(),
+        View::Slicer => p.group.iter().map(String::as_str).collect(),
+        View::Column | View::Line | View::Scatter => p.split.iter().map(String::as_str).collect(),
         View::Kpi | View::Table => vec![],
     };
     v.sort_unstable();
@@ -379,6 +393,30 @@ mod tests {
     }
 
     /// 色分け・クロス集計は 2 つの項目で数え、項目の列の絞り込みはそのパネルでは外す（ほかの値も見えて、続けて押せる）。
+    #[test]
+    fn scatter_and_slicer_keep_their_own_column_open() {
+        let t = crate::sample::table(2000, parse("2026-12-18 12:00").unwrap());
+        let mut b = board(&t);
+        let mut sc = Panel::new(b.next_panel_id(), View::Scatter, Measure::of(Agg::Mean, "重量kg"));
+        (sc.x, sc.split) = (Some("板厚mm".into()), Some("合金".into()));
+        b.panels.push(sc);
+        let mut sl = Panel::new(b.next_panel_id(), View::Slicer, Measure::count());
+        sl.group = Some("設備".into());
+        b.panels.push(sl);
+        b.toggle_value("設備", "CR1");
+        b.toggle_value("合金", "A5052");
+        let o = eval(&t, &b);
+        let get = |v: View| &o.panels.iter().find(|(id, _)| b.panel(*id).unwrap().view == v).unwrap().1;
+        // スライサーは設備で絞らない（ほかの設備も並ぶ）が、合金では絞る
+        let Out::Series { series: s, .. } = get(View::Slicer) else { panic!("スライサーが描けない") };
+        assert_eq!(s.keys.len(), 8, "8 つの設備がすべて並ぶ");
+        // 散布図は合金（色分け）で絞らないので、色は 5 つ。設備では絞る
+        let Out::Points(p) = get(View::Scatter) else { panic!("散布図が描けない: {:?}", get(View::Scatter)) };
+        assert_eq!(p.keys.len(), 5);
+        assert!(p.points > 0 && p.points < o.rows * 6, "設備で絞った行だけ");
+        assert!(p.fit.is_some_and(|f| f.r > 0.3), "見本は厚いほど重い");
+    }
+
     #[test]
     fn split_panels_count_by_two_columns() {
         let t = crate::sample::table(3000, parse("2026-10-02 12:00").unwrap());

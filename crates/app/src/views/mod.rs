@@ -11,6 +11,8 @@ mod link;
 mod pages;
 pub mod panel;
 mod picker;
+mod scatter;
+mod slicer;
 pub mod splash;
 pub mod welcome;
 

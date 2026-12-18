@@ -118,6 +118,45 @@ fn cross(cx: &mut gpui::App) {
     }
 }
 
+/// 散布図: 工程ごとの横棒を 板厚 × 重量（合金で色分け）にして、組む欄を開く。
+fn scatter(cx: &mut gpui::App, edit: bool) {
+    use gb_core::board::View;
+    let id = change(
+        cx,
+        |p| p.view == View::Bar && p.group.as_deref() == Some("工程"),
+        |p| {
+            p.view = View::Scatter;
+            (p.x, p.measure.column, p.split) = (Some("板厚mm".into()), Some("重量kg".into()), Some("合金".into()));
+        },
+    );
+    if let Some(id) = id
+        && let Some(r) = state(cx).read(cx).board.as_ref().and_then(|b| b.panel(id)).and_then(|p| p.at)
+    {
+        state(cx).update(cx, |s, cx| {
+            s.place_panel(id, gb_core::layout::Rect { w: 16, h: 12, ..r }, cx);
+            if edit {
+                s.set_editing(Some(id), cx);
+            }
+        });
+    }
+}
+
+/// スライサー: 設備ごとの横棒を 設備 のスライサーにして、2 つ選ぶ（散布図などほかのパネルが絞られる）。
+fn slicer(cx: &mut gpui::App) {
+    use gb_core::board::View;
+    scatter(cx, false);
+    let id = change(cx, |p| p.view == View::Bar && p.group.as_deref() == Some("設備"), |p| p.view = View::Slicer);
+    if let Some(id) = id
+        && let Some(r) = state(cx).read(cx).board.as_ref().and_then(|b| b.panel(id)).and_then(|p| p.at)
+    {
+        state(cx).update(cx, |s, cx| {
+            s.place_panel(id, gb_core::layout::Rect { h: 10, ..r }, cx);
+            s.toggle_value("設備", "CR1", cx);
+            s.toggle_value("設備", "CR2", cx);
+        });
+    }
+}
+
 fn scenes() -> Vec<Scene> {
     vec![
         ("splash", false, None),
@@ -212,6 +251,10 @@ fn scenes() -> Vec<Scene> {
         ),
         // クロス集計の表と、行・列を選ぶ組む欄
         ("cross", true, Some(|_, cx| cross(cx))),
+        // 散布図（板厚と重量。合金で色分け）と、横・縦を選ぶ組む欄
+        ("scatter", true, Some(|_, cx| scatter(cx, true))),
+        // スライサー（設備の CR1・CR2 を選んだ。散布図などほかのパネルが絞られる）
+        ("slicer", true, Some(|_, cx| slicer(cx))),
         (
             "editor",
             true,

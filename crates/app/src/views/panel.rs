@@ -63,6 +63,12 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
             }
         }
         View::Table => parts.push("新しい順".into()),
+        View::Scatter => parts.push("1 点が 1 行".into()),
+        View::Slicer => parts.push(match (counted, rest) {
+            (true, n) if n > 0 => format!("多い順 · 上位 {shown} / 全 {} 種類 · 押して絞る", shown + n),
+            (true, _) => format!("全 {shown} 種類 · 押して絞る（いくつでも）"),
+            _ => "押して絞る".into(),
+        }),
     }
     if let (Some(sp), true) = (&p.split, p.view != View::Cross && p.view.can_split()) {
         parts.push(format!("色分け: {sp}"));
@@ -150,6 +156,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
         Some(Out::Kpi(k)) => kpi(p, k, b, !narrow).into_any_element(),
         Some(Out::Series { series, ratio }) => match p.view {
             View::Bar => bars(p, series, *ratio, b),
+            View::Slicer => super::slicer::slicer(p, series, b),
             _ => {
                 let labels = series.keys.iter().map(|k| k.text(series.bucket)).collect();
                 let line = Line { name: p.measure.label(), values: series.values.clone(), color: pal::DATA, soft: false };
@@ -166,6 +173,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
             View::Column | View::Line => cross::trend(p, x, *ratio, b),
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
         },
+        Some(Out::Points(s)) => super::scatter::scatter(p, s, b),
         Some(Out::Rows(r)) => table(id, r).into_any_element(),
     };
     div()
