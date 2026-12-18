@@ -1,7 +1,41 @@
-//! 版の管理の確かめ: Cargo.toml の版に、CHANGELOG.md の段（「## [版] - 日付」と中身）があるか。
-//! Release の説明はこの段から作るので、版を上げて書き忘れるとここで落ちる。
+//! 版の管理の確かめ: 版は Cargo.toml の [workspace.package] の version だけが元。
+//! - CHANGELOG.md に、その版の段（「## [版] - 日付」と中身）があるか（Release の説明はこの段から作る）。
+//! - 2 つの crate が版を workspace から受け取っているか（画面の版・exe の名前とプロパティ・Release のタグがそろう）。
+//! - Cargo.lock も同じ版か（CI は --locked で作るので、上げ忘れると Windows 版が作れない）。
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+const WORKSPACE: &str = include_str!("../../../Cargo.toml");
+const LOCK: &str = include_str!("../../../Cargo.lock");
+const CRATES: [(&str, &str); 2] =
+    [("glanceboard", include_str!("../Cargo.toml")), ("glanceboard-core", include_str!("../../core/Cargo.toml"))];
+
+/// [workspace.package] の version（release.yml の取り出しと同じ決まり）。
+fn workspace_version() -> Option<&'static str> {
+    let part = WORKSPACE.split("[workspace.package]").nth(1)?;
+    let part = part.split("\n[").next()?; // \r\n でも「\n[」で切れる
+    part.lines().find_map(|l| l.trim().strip_prefix("version")?.trim().strip_prefix('=')).map(|v| v.trim().trim_matches('"'))
+}
+
+/// Cargo.lock の、その名前の package の版（行ごとに読む。Windows で取り出すと行の終わりが \r\n になる）。
+fn locked_version<'a>(lock: &'a str, name: &str) -> Option<&'a str> {
+    let want = format!("name = \"{name}\"");
+    let mut lines = lock.lines().map(str::trim);
+    lines.find(|l| *l == want)?;
+    lines.next()?.strip_prefix("version = ").map(|v| v.trim_matches('"'))
+}
+
+#[test]
+fn every_place_reads_the_same_version() {
+    let v = gb_ui::VERSION;
+    assert_eq!(workspace_version(), Some(v), "Cargo.toml の [workspace.package] の version と、画面の版が違います");
+    for (name, toml) in CRATES {
+        assert!(
+            toml.lines().any(|l| l.trim() == "version.workspace = true"),
+            "{name} の Cargo.toml は version.workspace = true にしてください"
+        );
+        assert_eq!(locked_version(LOCK, name), Some(v), "Cargo.lock の {name} が {v} ではありません（cargo build で書き直してください）");
+    }
+}
 
 /// 「## [版]」の段の題と中身（次の「## [」の手前まで）。release.yml の取り出しと同じ決まり。
 fn section<'a>(log: &'a str, version: &str) -> Option<(&'a str, &'a str)> {
@@ -32,6 +66,16 @@ fn newest_section_is_this_version() {
 #[test]
 fn label_matches_release_tag_form() {
     assert_eq!(gb_ui::VERSION_LABEL, format!("v{}", gb_ui::VERSION));
+}
+
+/// Windows で取り出した形（行の終わりが \r\n）でも読める。
+#[test]
+fn lock_lines_are_read_whatever_the_line_ends() {
+    let lf = LOCK.replace("\r\n", "\n");
+    let crlf = lf.replace('\n', "\r\n");
+    for lock in [&lf, &crlf] {
+        assert_eq!(locked_version(lock, "glanceboard"), Some(gb_ui::VERSION));
+    }
 }
 
 #[test]

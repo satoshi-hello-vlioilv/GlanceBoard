@@ -463,7 +463,8 @@ impl Board {
         let idx = self.indices(self.panels[i].page);
         let me = idx.iter().position(|&j| j == i).unwrap_or(0);
         let sub: Vec<Rect> = idx.iter().map(|&j| all[j]).collect();
-        let moved = layout::arrange(&sub, me, target.fit(self.panels[i].view.min_size()));
+        let mins: Vec<(u8, u16)> = idx.iter().map(|&j| self.panels[j].view.min_size()).collect();
+        let moved = layout::arrange(&sub, &mins, me, target.fit(self.panels[i].view.min_size()));
         for (&j, r) in idx.iter().zip(moved) {
             all[j] = r;
         }
@@ -484,7 +485,9 @@ impl Board {
         let idx = self.indices(self.page);
         let mut sub: Vec<Rect> = idx.iter().map(|&j| all[j]).collect();
         sub.push(target);
-        let moved = layout::arrange(&sub, idx.len(), target.fit(view.min_size()));
+        let mut mins: Vec<(u8, u16)> = idx.iter().map(|&j| self.panels[j].view.min_size()).collect();
+        mins.push(view.min_size());
+        let moved = layout::arrange(&sub, &mins, idx.len(), target.fit(view.min_size()));
         for (&j, r) in idx.iter().zip(&moved) {
             all[j] = *r;
         }
