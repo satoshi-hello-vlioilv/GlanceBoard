@@ -14,7 +14,7 @@ use gb_core::profile::ColumnStat;
 use gb_core::query::{Cond, Filter};
 use gb_core::table::Kind;
 use gpui::prelude::*;
-use gpui::{Context, FontWeight, Pixels, Point, anchored, deferred, div, point, relative};
+use gpui::{Context, FontWeight, Pixels, Point, div, relative};
 use gpui_component::input::Input;
 use std::sync::Arc;
 
@@ -53,6 +53,7 @@ impl MainView {
 
     pub(super) fn open_picker_at(&mut self, column: Option<String>, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.picker = Some(Picker { at, ..Picker::default() });
+        self.linker = None;
         self.tables_open = false;
         self.pending_clear = true;
         self.pending_focus = true;
@@ -164,23 +165,8 @@ impl MainView {
             Some(s) => self.range_form(s, p, cx).into_any_element(),
         };
         let search = (stat.is_none_or(by_values)).then(|| div().px(u(14.)).pb(u(8.)).child(Input::new(&self.find).cleanable(true)));
-        let card = div()
-            .id("picker")
-            .w(u(WIDTH))
-            .max_h(u(560.))
-            .flex()
-            .flex_col()
-            .bg(c(pal::PANE))
-            .border_1()
-            .border_color(c(pal::LINE))
-            .rounded(u(12.))
-            .shadow_lg()
-            .occlude()
-            .child(head)
-            .children(search)
-            .child(body);
-        let at = p.at.map(|a| point(a.x - u(24.), a.y + u(16.))).unwrap_or(point(u(super::PAD), u(56. + 52.)));
-        Some(deferred(anchored().position(at).snap_to_window_with_margin(u(8.)).child(card)).with_priority(1))
+        let card = super::popover("picker", WIDTH).child(head).children(search).child(body);
+        Some(super::floating(card, p.at))
     }
 
     fn column_list(&self, d: &Data, b: &Board, q: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {

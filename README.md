@@ -7,6 +7,7 @@
 ## できること
 
 - `.parquet`・`.sqlite`・`.sqlite3`・`.db` を開く（窓へ落とす / ファイルを選ぶ / Ctrl+O）。表がいくつあっても切り替えられる。
+- 「＋ つなぐ」で、ほかの表やファイルを組み合わせる。横につなぐ（同じ値の行の列を足す。つなぐ列は自動で当てる）か、縦につなぐ（行を足す）。
 - 列の型と中身を調べ、数字の段・推移・項目の比べ・明細のボードを自動で組む。
 - 期間（最新の日〜全期間）、横棒を押した値、「＋ 絞る」（どの列でも、値か範囲で）で、ボード全体を絞り込む。前の期間との差も出す。
 - パネルは見出しの ⠿ を引いて動かし、右下の角を引いて大きさを変える（矢印キーでも）。見せ方・数え方・分け方は右の欄で組み直す。形は自動で覚え、次に開くと同じ形で出る。
@@ -33,7 +34,7 @@ Linux では GPUI のために `libxkbcommon-dev libxkbcommon-x11-dev libwayland
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p glanceboard --example shoot -- shots   # 画面を撮る（5 つの場面 × 3 つの大きさ）
+cargo run -p glanceboard --example shoot -- shots   # 画面を撮る（場面 × 3 つの大きさ）
 ```
 
 ## 中の作り

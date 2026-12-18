@@ -221,6 +221,9 @@ pub struct Board {
     pub id: String,
     pub name: String,
     pub source: SourceRef,
+    /// 組み合わせた表（横につなぐ・縦につなぐ）。元の表にこの順で当てる
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<crate::combine::Link>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_column: Option<String>,
     pub period: Period,
@@ -485,6 +488,7 @@ mod tests {
         let mut b = Board {
             id: "b".into(),
             name: "x".into(),
+            links: vec![],
             source: SourceRef { path: "a.parquet".into(), table: "a".into() },
             time_column: None,
             period: Period::All,
@@ -501,6 +505,21 @@ mod tests {
         b.panels.push(Panel::new(1, View::Kpi, Measure::count()));
         b.settle();
         let j = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
+    }
+
+    /// つないだ表はボードと一緒に残り、前の版のファイル（links が無い）も読める。
+    #[test]
+    fn links_are_saved_with_the_board() {
+        use crate::combine::Link;
+        let mut b = sample_board();
+        let src = SourceRef { path: "a.sqlite3".into(), table: "マスタ".into() };
+        b.links = vec![Link::Join { source: src.clone(), left: "設備".into(), right: "設備".into() }, Link::Append { source: src }];
+        let j = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
+        b.links.clear();
+        let j = serde_json::to_string(&b).unwrap();
+        assert!(!j.contains("links"), "つないでいなければ書かない（前の版と同じファイル）");
         assert_eq!(serde_json::from_str::<Board>(&j).unwrap(), b);
     }
 }

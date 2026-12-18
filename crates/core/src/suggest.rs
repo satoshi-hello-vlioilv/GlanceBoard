@@ -114,8 +114,16 @@ pub fn auto_board(source: &SourceRef, t: &Table, stats: &[ColumnStat]) -> Board 
         Some((a, z)) if z - a > 30 * DAY => Period::Last { days: 30 },
         _ => Period::All,
     };
-    let mut b =
-        Board { id: board_id(source), name: source.label(), source: source.clone(), time_column: time, period, slicers: vec![], panels };
+    let mut b = Board {
+        id: board_id(source),
+        name: source.label(),
+        source: source.clone(),
+        links: vec![],
+        time_column: time,
+        period,
+        slicers: vec![],
+        panels,
+    };
     b.settle();
     fit_bars(&mut b, stats);
     b

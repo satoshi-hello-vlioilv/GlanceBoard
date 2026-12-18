@@ -6,6 +6,7 @@
 //! - 開いているファイルが書き換わったら、自動で読み直す（ボードはそのまま）。
 
 use gb_core::board::{Board, Panel, Period, SourceRef, View};
+use gb_core::combine::{self, Group, Link};
 use gb_core::eval::{self, BoardOut};
 use gb_core::layout::{self, Rect};
 use gb_core::load::{self, SourceInfo};
@@ -15,16 +16,34 @@ use gb_core::store::{self, Saved};
 use gb_core::suggest;
 use gb_core::table::{Kind, Table};
 use gpui::{App, AppContext, Context, Entity, Global, Task};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-/// 開いているファイルの表。
+/// 組み合わせた表 1 つ（読めた物と、読めなかった訳）。
+#[derive(Clone)]
+pub struct Part {
+    pub link: Link,
+    pub table: Result<Arc<Table>, String>,
+    pub modified: Option<SystemTime>,
+}
+
+/// 開いているファイルの表（組み合わせた物を含む）。
 #[derive(Clone)]
 pub struct Data {
     pub info: SourceInfo,
     pub source: SourceRef,
+    /// 元の表（組み合わせる前）
+    pub base: Arc<Table>,
+    /// 組み合わせた表（ボードの links と同じ順）
+    pub parts: Arc<Vec<Part>>,
+    /// 組み合わせた答え（ボードはこれを数える）
     pub table: Arc<Table>,
+    /// 列のまとまり（どの表の列か）
+    pub groups: Arc<Vec<Group>>,
+    /// 組み合わせごとの知らせ（links と同じ順。合わなかった行・読めなかった訳）
+    pub link_notes: Arc<Vec<Option<String>>>,
     pub stats: Arc<Vec<ColumnStat>>,
     /// 読み込みにかかった時間・読み込んだ時刻
     pub took: Duration,
@@ -95,10 +114,54 @@ pub fn install(cx: &mut App, home: PathBuf, restore: bool) -> Entity<AppState> {
 }
 
 /// 読み込みの答え。
-type Loaded = Result<(SourceInfo, Table, Vec<ColumnStat>, Duration), String>;
+struct Read {
+    info: SourceInfo,
+    base: Arc<Table>,
+    parts: Vec<Part>,
+    built: Built,
+    took: Duration,
+}
+type Loaded = Result<Read, String>;
+
+/// 組み合わせて調べた答え。
+struct Built {
+    table: Table,
+    groups: Vec<Group>,
+    notes: Vec<Option<String>>,
+    stats: Vec<ColumnStat>,
+}
+
+/// 組み合わせる表を 1 つ読む。
+fn read_part(link: &Link) -> Part {
+    let s = link.source();
+    Part { link: link.clone(), table: load::load(&s.path, &s.table).map(Arc::new), modified: load::modified(&s.path) }
+}
+
+/// 元の表に、読めた組み合わせを当てて、列を調べる。読めなかった物は訳を知らせに書く。
+fn build(base: &Table, parts: &[Part]) -> Built {
+    let ok: Vec<(Link, Arc<Table>)> = parts.iter().filter_map(|p| p.table.as_ref().ok().map(|t| (p.link.clone(), t.clone()))).collect();
+    let mut c = combine::apply(base, &ok);
+    // apply の番号（読めた物だけの順）を links の順へ戻す
+    let at: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| p.table.is_ok()).map(|(i, _)| i).collect();
+    for g in &mut c.groups {
+        g.link = g.link.map(|i| at[i]);
+    }
+    let mut notes = vec![None; parts.len()];
+    for (i, n) in at.iter().zip(c.notes) {
+        notes[*i] = n;
+    }
+    for (i, p) in parts.iter().enumerate() {
+        if let Err(e) = &p.table {
+            notes[i] = Some(format!("読めません: {e}"));
+        }
+    }
+    let stats = profile::profile(&c.table);
+    Built { table: c.table, groups: c.groups, notes, stats }
+}
 
 /// ファイルを調べて表を読む（裏の糸）。table: 読む表（None なら覚えか、いちばん大きい表）。
-fn read(path: &Path, table: Option<String>, saved_tables: Vec<String>) -> Loaded {
+/// links: 表ごとの覚えた組み合わせ（ボードの id → links）。あれば一緒に読んで組み合わせる。
+fn read(path: &Path, table: Option<String>, saved_tables: Vec<String>, links: HashMap<String, Vec<Link>>) -> Loaded {
     let t0 = Instant::now();
     let info = load::inspect(path)?;
     let name = table
@@ -106,9 +169,11 @@ fn read(path: &Path, table: Option<String>, saved_tables: Vec<String>) -> Loaded
         .or_else(|| saved_tables.into_iter().find(|t| info.tables.iter().any(|x| &x.name == t)))
         .or_else(|| info.tables.iter().max_by_key(|t| t.rows.unwrap_or(0)).map(|t| t.name.clone()))
         .ok_or_else(|| "表がありません（中身が空のファイルです）".to_string())?;
-    let t = load::load(path, &name)?;
-    let stats = profile::profile(&t);
-    Ok((info, t, stats, t0.elapsed()))
+    let base = Arc::new(load::load(path, &name)?);
+    let source = SourceRef { path: path.to_path_buf(), table: name };
+    let parts: Vec<Part> = links.get(&suggest::board_id(&source)).map(|ls| ls.iter().map(read_part).collect()).unwrap_or_default();
+    let built = build(&base, &parts);
+    Ok(Read { info, base, parts, built, took: t0.elapsed() })
 }
 
 impl AppState {
@@ -143,6 +208,16 @@ impl AppState {
         &self.home
     }
 
+    /// 覚えたボードの組み合わせ（id → links）。読み込みの糸へ渡す。開いているボードの物を先に（覚えより新しい）。
+    fn saved_links(&self) -> HashMap<String, Vec<Link>> {
+        let mut m: HashMap<String, Vec<Link>> =
+            self.saved.boards.iter().filter(|b| !b.links.is_empty()).map(|b| (b.id.clone(), b.links.clone())).collect();
+        if let Some(b) = &self.board {
+            m.insert(b.id.clone(), b.links.clone());
+        }
+        m
+    }
+
     /// 前に開いていたファイルを開き直す（無ければ何もしない。ようこその面が出る）。
     pub fn restore(&mut self, cx: &mut Context<Self>) {
         let last = self.saved.active.as_deref().and_then(|id| self.saved.board(id)).map(|b| b.source.clone());
@@ -167,7 +242,8 @@ impl AppState {
         // 前に見ていた表（このファイルのボードのうち、新しく使った順）
         let known: Vec<String> = self.saved.boards.iter().rev().filter(|b| b.source.path == path).map(|b| b.source.table.clone()).collect();
         let p = path.clone();
-        let task = cx.background_spawn(async move { read(&p, table, known) });
+        let links = self.saved_links();
+        let task = cx.background_spawn(async move { read(&p, table, known, links) });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -188,7 +264,8 @@ impl AppState {
         self.busy = Some("読み直しています".into());
         cx.notify();
         let p = path.clone();
-        let task = cx.background_spawn(async move { read(&p, Some(table), vec![]) });
+        let links = self.saved_links();
+        let task = cx.background_spawn(async move { read(&p, Some(table), vec![], links) });
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -231,18 +308,29 @@ impl AppState {
                     self.error = Some((format!("{name} を開けません"), e));
                 }
             }
-            Ok((info, table, stats, took)) => {
-                let source = SourceRef { path: path.clone(), table: table.name.clone() };
+            Ok(Read { info, base, parts, built, took }) => {
+                let source = SourceRef { path: path.clone(), table: base.name.clone() };
                 let id = suggest::board_id(&source);
-                let rows = table.rows;
+                let rows = built.table.rows;
                 let mut board = match self.saved.board(&id) {
                     Some(b) => b.clone(),
-                    None => suggest::auto_board(&source, &table, &stats),
+                    None => suggest::auto_board(&source, &built.table, &built.stats),
                 };
                 board.settle();
                 let modified = info.modified;
-                self.data =
-                    Some(Data { info, source, table: Arc::new(table), stats: Arc::new(stats), took, at: gb_core::time::now(), modified });
+                self.data = Some(Data {
+                    info,
+                    source,
+                    base,
+                    parts: Arc::new(parts),
+                    table: Arc::new(built.table),
+                    groups: Arc::new(built.groups),
+                    link_notes: Arc::new(built.notes),
+                    stats: Arc::new(built.stats),
+                    took,
+                    at: gb_core::time::now(),
+                    modified,
+                });
                 if self.board.as_ref().map(|b| &b.id) != Some(&board.id) {
                     self.editing = None;
                     self.removed = None;
@@ -285,8 +373,11 @@ impl AppState {
             return;
         }
         let Some(d) = &self.data else { return };
-        let now = load::modified(&d.source.path);
-        if now.is_some() && now != d.modified {
+        let changed = |path: &Path, was: Option<SystemTime>| {
+            let now = load::modified(path);
+            now.is_some() && now != was
+        };
+        if changed(&d.source.path, d.modified) || d.parts.iter().any(|p| changed(&p.link.source().path, p.modified)) {
             self.reload(cx);
         }
     }
@@ -443,13 +534,89 @@ impl AppState {
         }
     }
 
-    /// ボードを最初の形（表の形から組んだ物）に戻す。
+    /// ボードを最初の形（表の形から組んだ物）に戻す。組み合わせはそのまま（つないだ列も使って組む）。
     pub fn reset_board(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.data else { return };
-        let fresh = suggest::auto_board(&d.source, &d.table, &d.stats);
+        let mut fresh = suggest::auto_board(&d.source, &d.table, &d.stats);
+        fresh.links = self.board.as_ref().map(|b| b.links.clone()).unwrap_or_default();
         self.editing = None;
         self.edit(cx, |b| *b = fresh);
         self.say("ボードを最初の形に戻しました".into(), false, cx);
+    }
+
+    /// 表を組み合わせる（読んだ表を渡す）。同じ組み合わせは足さない。
+    pub fn add_link(&mut self, link: Link, table: Arc<Table>, cx: &mut Context<Self>) {
+        let Some(d) = &self.data else { return };
+        if self.board.as_ref().is_some_and(|b| b.links.contains(&link)) {
+            return self.say("その組み合わせは、もうつないであります".into(), false, cx);
+        }
+        let mut parts = (*d.parts).clone();
+        parts.push(Part { link: link.clone(), table: Ok(table), modified: load::modified(&link.source().path) });
+        let words = link.label_from(&d.source.path);
+        self.relink(parts, cx, move |s, d, cx| {
+            let added = d.groups.iter().find(|g| g.link == Some(d.parts.len() - 1)).map_or(0, |g| g.columns.len());
+            let more = d.link_notes.last().cloned().flatten();
+            let mut text = if added > 0 {
+                format!("{words}（{added} 列を足しました）")
+            } else {
+                format!("{words}（{} 行になりました）", gb_core::fmt::grouped(d.table.rows as f64, 0))
+            };
+            if let Some(m) = more {
+                text = format!("{text}。{m}");
+            }
+            s.say(text, false, cx);
+        });
+        self.edit(cx, |b| b.links.push(link));
+    }
+
+    /// 組み合わせを外す（i: links の番号）。
+    pub fn remove_link(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(d) = &self.data else { return };
+        if i >= d.parts.len() {
+            return;
+        }
+        let mut parts = (*d.parts).clone();
+        let gone = parts.remove(i);
+        let words = gone.link.name_from(&d.source.path);
+        self.relink(parts, cx, move |s, _, cx| s.say(format!("{words} のつなぎを外しました"), false, cx));
+        self.edit(cx, |b| {
+            if i < b.links.len() {
+                b.links.remove(i);
+            }
+        });
+    }
+
+    /// 組み合わせを変えて、表を作り直す（裏の糸）。できたら数え直し、then を呼ぶ。
+    fn relink(&mut self, parts: Vec<Part>, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &Data, &mut Context<Self>) + 'static) {
+        let Some(d) = &self.data else { return };
+        self.load_gen += 1;
+        let token = self.load_gen;
+        self.busy = Some("表を組み合わせています".into());
+        let base = d.base.clone();
+        let task = cx.background_spawn(async move {
+            let built = build(&base, &parts);
+            (parts, built)
+        });
+        cx.spawn(async move |this, cx| {
+            let (parts, built) = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.load_gen != token {
+                    return;
+                }
+                s.busy = None;
+                let Some(d) = s.data.as_mut() else { return };
+                d.parts = Arc::new(parts);
+                d.table = Arc::new(built.table);
+                d.groups = Arc::new(built.groups);
+                d.link_notes = Arc::new(built.notes);
+                d.stats = Arc::new(built.stats);
+                let d = d.clone();
+                then(s, &d, cx);
+                s.recompute(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn set_editing(&mut self, id: Option<u64>, cx: &mut Context<Self>) {

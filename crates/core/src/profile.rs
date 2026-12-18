@@ -2,7 +2,7 @@
 
 use crate::query::{BLANK, key_text};
 use crate::table::{Data, Kind, NULL, Table};
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt};
 
 /// 列 1 つの性質。
 #[derive(Clone, Debug, PartialEq)]

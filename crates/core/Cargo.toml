@@ -14,6 +14,8 @@ path = "src/lib.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 速い hash（字の一覧・つなぐ列の索引。std の SipHash は守りが要らない所では遅い）
+foldhash = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Parquet（Arrow の列のまま読む。圧縮は snappy・zstd・lz4・gzip・brotli のどれでも読める）
 parquet = { version = "=60.2.0", default-features = true }
