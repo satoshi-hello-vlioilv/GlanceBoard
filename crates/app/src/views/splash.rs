@@ -169,7 +169,7 @@ impl Render for Splash {
                     .right(u(24.))
                     .text_size(u(fs::SM))
                     .text_color(alpha(0xffffff, 0.75))
-                    .child(format!("版 {}", env!("CARGO_PKG_VERSION"))),
+                    .child(crate::VERSION_LABEL),
             )
     }
 }

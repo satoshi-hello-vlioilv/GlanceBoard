@@ -18,6 +18,10 @@ use std::sync::Arc;
 pub const NAME: &str = "GlanceBoard";
 /// 名前の下の一言。
 pub const SUBTITLE: &str = "ひと目で分かるダッシュボード";
+/// 版（Cargo.toml の版。変更のたびに上げ、CHANGELOG.md に何が変わったかを書く）。
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 画面に出す版の書き方。Release のタグ（v0.1.1）と同じ形にして、見比べやすくする。
+pub const VERSION_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 /// 窓の識別（Linux のデスクトップ）。
 pub const APP_ID: &str = "dev.glanceboard.GlanceBoard";
 /// アイコン（build.rs が描いた 256px の PNG）。
