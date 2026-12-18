@@ -3,6 +3,8 @@
 //! 決め（docs/DESIGN.md 10章 P3）:
 //! - ボードに無い列でも絞れる（前は、その列の横棒をボードに足してから押すしかなかった）。
 //! - 値は多い順に件数を添える（どれを選べば何行残るかが先に分かる）。押すとすぐボードが絞られる（「適用」を押させない）。
+//! - 件数は今の期間とほかの列の絞り込みの中で数える（ボードの行の数・スライサーと同じ数え方。v0.6.1 R3）。
+//!   期間に無い値も 0 件として後ろに残す（選べなくならない）。
 //! - 数・日時の列は、下限と上限を打つ（片方だけでよい）。読めない字は、その場で訳を言う。
 
 use super::{MainView, column_note, grouped};
@@ -65,7 +67,7 @@ impl MainView {
     }
 
     fn pick_column(&mut self, column: String, cx: &mut Context<Self>) {
-        let Some(d) = state(cx).read(cx).data.clone() else { return };
+        let (Some(d), Some(b)) = (state(cx).read(cx).data.clone(), state(cx).read(cx).board.clone()) else { return };
         let Some(p) = self.picker.as_mut() else { return };
         p.column = Some(column.clone());
         p.values = None;
@@ -75,7 +77,10 @@ impl MainView {
         if d.stat(&column).is_some_and(by_values) {
             let t = d.table.clone();
             let col = column.clone();
-            let task = cx.background_spawn(async move { gb_core::profile::values(&t, &col, VALUES_MAX) });
+            let task = cx.background_spawn(async move {
+                let rows = gb_core::eval::rows_without(&t, &b, &col);
+                gb_core::profile::values_within(&t, &col, &rows, VALUES_MAX)
+            });
             cx.spawn(async move |this, cx| {
                 let v = task.await;
                 let _ = this.update(cx, |me, cx| {
@@ -204,7 +209,7 @@ impl MainView {
         let Some(values) = p.values.clone() else {
             return div().p(u(16.)).text_size(u(fs::SM)).text_color(c(pal::SUB)).child("値を数えています…").into_any_element();
         };
-        let total: usize = values.iter().map(|(_, n)| n).sum::<usize>().max(1);
+        let total: usize = values.iter().map(|(_, n)| n).sum::<usize>();
         let max = values.first().map_or(1, |v| v.1).max(1);
         let shown: Vec<(usize, &(String, usize))> =
             values.iter().enumerate().filter(|(_, (v, _))| q.is_empty() || v.to_lowercase().contains(q)).take(300).collect();
@@ -234,6 +239,8 @@ impl MainView {
                 .cursor_pointer()
                 .hover(|st| st.bg(alpha(pal::PICK, 0.10)))
                 .when(on, |d| d.bg(c(pal::PICK_SOFT)))
+                // 今の期間に無い値は淡く（選べるが、選んでも 0 件）
+                .when(*n == 0 && !on, |d| d.opacity(0.55))
                 // 件数の割合を淡い棒で（多い値が目に入る）
                 .child(div().absolute().left_0().top(u(26.)).h(u(2.)).w(relative(frac)).bg(c(pal::DATA_SOFT)))
                 .child(
@@ -265,14 +272,19 @@ impl MainView {
                 .child(div().flex_none().text_size(u(fs::SM)).font_family(mono_font()).text_color(c(pal::SUB)).child(format!(
                     "{} · {:.0}%",
                     grouped(*n),
-                    *n as f64 * 100.0 / total as f64
+                    *n as f64 * 100.0 / total.max(1) as f64
                 )))
                 .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.toggle_value(&col, &val, cx)))
         });
         let foot = if picked > 0 {
             format!("{picked} 個の値で絞っています。もう 1 度押すと外れます")
         } else {
-            format!("押した値でボード全体を絞ります（いくつでも）。件数は絞る前の {} 件で数えています", grouped(total))
+            let within = if b.slicers.iter().any(|f| f.column != s.name) {
+                "今の期間とほかの絞り込みで残る"
+            } else {
+                "今の期間の"
+            };
+            format!("押した値でボード全体を絞ります（いくつでも）。件数は{within} {} 件の内訳です", grouped(total))
         };
         div()
             .flex()
@@ -298,7 +310,7 @@ impl MainView {
                     .py(u(10.))
                     .border_t_1()
                     .border_color(c(pal::LINE))
-                    .child(div().flex_1().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(foot))
+                    .child(div().flex_1().min_w_0().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(foot))
                     .child(btn_primary("picker-done", "できた").on_click(cx.listener(|me, _, _, cx| {
                         me.picker = None;
                         cx.notify();

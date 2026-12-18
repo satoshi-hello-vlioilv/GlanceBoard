@@ -7,7 +7,7 @@
 //! - 色分けは横棒・推移と同じ凡例（上に 1 行。押して絞る）。絞った値の点は濃く、ほかは淡く残す（全体の形を見失わない）。
 
 use super::charts::{self, value_text};
-use super::cross::{faded, legend, series_color};
+use super::cross::{faded, inks, legend};
 use crate::theme::{alpha, c, fs, pal, u};
 use crate::widgets::tip;
 use gb_core::board::{Board, Panel};
@@ -55,7 +55,7 @@ fn tick_text(v: f64, time: bool) -> String {
 const AXIS_W: f32 = 48.0;
 
 /// 散布図。
-pub fn scatter(p: &Panel, s: &Scatter, b: &Board) -> AnyElement {
+pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> AnyElement {
     if s.points == 0 {
         return charts::empty("この期間には、両方の値がある行がありません").into_any_element();
     }
@@ -64,9 +64,10 @@ pub fn scatter(p: &Panel, s: &Scatter, b: &Board) -> AnyElement {
     let (fx, fy) = (move |v: f64| ((v - x0) / (x1 - x0)) as f32, move |v: f64| ((v - y0) / (y1 - y0)) as f32);
     let split = p.split.clone().unwrap_or_default();
     // 点の色（絞り込みの外の色は淡く）
+    let colours = inks(&s.keys, order);
     let inks: Vec<gpui::Hsla> = (0..s.keys.len().max(1))
         .map(|j| {
-            let base = if s.keys.is_empty() { pal::DATA } else { series_color(&s.keys, j) };
+            let base = colours.get(j).copied().unwrap_or(pal::DATA);
             let soft = !s.keys.is_empty() && faded(b, &split, &s.keys[j]);
             alpha(base, if soft { 0.12 } else { 0.55 })
         })
@@ -139,7 +140,7 @@ pub fn scatter(p: &Panel, s: &Scatter, b: &Board) -> AnyElement {
         .flex_col()
         .size_full()
         .child(note)
-        .when(!s.keys.is_empty(), |d| d.child(legend(p, &s.keys, None, b)))
+        .when(!s.keys.is_empty(), |d| d.child(legend(p, &s.keys, &colours, None, b)))
         .child(div().pl(u(AXIS_W)).text_size(u(fs::XS)).text_color(c(pal::SUB)).child(format!("↑ {yn}")))
         .child(
             div()

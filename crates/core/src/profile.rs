@@ -1,7 +1,7 @@
 //! 列の性質（左の「データ」の欄と、パネルの組み立て・最初のボードの組み方が使う）。
 
 use crate::query::{BLANK, key_text};
-use crate::table::{Data, Kind, NULL, Table};
+use crate::table::{Column, Data, Kind, NULL, Table};
 use foldhash::{HashMap, HashMapExt};
 
 /// 列 1 つの性質。
@@ -107,14 +107,44 @@ pub fn profile(t: &Table) -> Vec<ColumnStat> {
         .collect()
 }
 
-/// 列の値の一覧（「＋ 絞る」の選び。多い順・上限つき）。文字の列は辞書の番号で数える（行が多くても速い）。
+/// 列の値の一覧（多い順・上限つき）。表全体で数える。
 pub fn values(t: &Table, column: &str, limit: usize) -> Vec<(String, usize)> {
     let Some(c) = t.col(column) else { return vec![] };
-    let mut v: Vec<(String, usize)> = if let Data::Text { dict, codes } = &c.data {
+    let mut v = counts(c, None, t.rows);
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(limit);
+    v
+}
+
+/// 「＋ 絞る」の値の一覧: 値は表全体から選び（上限つき）、件数は rows の中で数える。
+/// ボード（期間・ほかの絞り込み）と同じ数え方になり、rows に無い値も 0 件として後ろに残る（期間の外の値も選べる）。
+/// 並びは rows の中で多い順、同じなら表全体で多い順。
+pub fn values_within(t: &Table, column: &str, rows: &[u32], limit: usize) -> Vec<(String, usize)> {
+    let Some(c) = t.col(column) else { return vec![] };
+    let inside: HashMap<String, usize> = counts(c, Some(rows), t.rows).into_iter().collect();
+    let mut v: Vec<(String, usize, usize)> = values(t, column, limit)
+        .into_iter()
+        .map(|(k, all)| {
+            let n = inside.get(&k).copied().unwrap_or(0);
+            (k, n, all)
+        })
+        .collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+    v.into_iter().map(|(k, n, _)| (k, n)).collect()
+}
+
+/// 値ごとの件数（並びは決めない）。rows が無ければ全部の行。文字の列は辞書の番号で数える（行が多くても速い）。
+fn counts(c: &Column, rows: Option<&[u32]>, all: usize) -> Vec<(String, usize)> {
+    let each = |f: &mut dyn FnMut(usize)| match rows {
+        Some(r) => r.iter().for_each(|&r| f(r as usize)),
+        None => (0..all).for_each(f),
+    };
+    if let Data::Text { dict, codes } = &c.data {
         let mut n = vec![0usize; dict.len() + 1];
-        for &k in codes {
+        each(&mut |r| {
+            let k = codes[r];
             n[if k == NULL { dict.len() } else { k as usize }] += 1;
-        }
+        });
         n.iter()
             .enumerate()
             .filter(|(_, n)| **n > 0)
@@ -122,14 +152,9 @@ pub fn values(t: &Table, column: &str, limit: usize) -> Vec<(String, usize)> {
             .collect()
     } else {
         let mut m: HashMap<String, usize> = HashMap::new();
-        for r in 0..t.rows {
-            *m.entry(key_text(c, r)).or_default() += 1;
-        }
+        each(&mut |r| *m.entry(key_text(c, r)).or_default() += 1);
         m.into_iter().collect()
-    };
-    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    v.truncate(limit);
-    v
+    }
 }
 
 #[cfg(test)]
@@ -150,5 +175,24 @@ mod tests {
         let v = values(&t, "設備", 100);
         assert_eq!(v.iter().map(|(_, n)| n).sum::<usize>(), 600, "全部の行を数える");
         assert!(v.windows(2).all(|w| w[0].1 >= w[1].1), "多い順");
+    }
+
+    /// 期間などで絞った行の中で数える。値は表全体から（絞った行に無い値も 0 件で残る）。
+    #[test]
+    fn counts_values_within_the_rows_but_keeps_every_value() {
+        let t = crate::sample::table(600, crate::time::parse("2026-10-02 12:00").unwrap());
+        let all = values(&t, "設備", 100);
+        let rows: Vec<u32> = (0..100).collect();
+        let v = values_within(&t, "設備", &rows, 100);
+        assert_eq!(v.len(), all.len(), "どの値も残る");
+        assert_eq!(v.iter().map(|(_, n)| n).sum::<usize>(), 100, "渡した行だけを数える");
+        assert!(v.windows(2).all(|w| w[0].1 >= w[1].1), "絞った中で多い順");
+        let none = values_within(&t, "設備", &[], 100);
+        assert!(none.iter().all(|(_, n)| *n == 0) && none.len() == all.len(), "行が無くても値は選べる");
+        assert_eq!(
+            none.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+            all.iter().map(|(k, _)| k).collect::<Vec<_>>(),
+            "同じ件数なら表全体の順"
+        );
     }
 }

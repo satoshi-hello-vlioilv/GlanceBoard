@@ -76,6 +76,15 @@ fn period_filter(b: &Board, range: Option<(i64, i64)>) -> Option<Filter> {
     Some(Filter { column: col, cond: Cond::TimeRange { from: Some(from), to: Some(to) } })
 }
 
+/// 今の期間と、column のほかの絞り込みで絞った行（「＋ 絞る」の値の件数。項目で分けるパネル・スライサーと同じ数え方:
+/// 自分の列の絞り込みは外すので、押した値のほかも数が見える）。
+pub fn rows_without(t: &Table, b: &Board, column: &str) -> Vec<u32> {
+    let h = head(t, b);
+    let mut f: Vec<Filter> = b.slicers.iter().filter(|f| f.column != column && t.col(&f.column).is_some()).cloned().collect();
+    f.extend(period_filter(b, h.range));
+    query::select(t, &f).unwrap_or_default()
+}
+
 /// 割合として見せる数え方か（はい/いいえの列の平均 = 「はい」の割合）。
 pub fn is_ratio(t: &Table, m: &Measure) -> bool {
     m.agg == query::Agg::Mean && m.column.as_deref().and_then(|c| t.col(c)).is_some_and(|c| c.kind() == Kind::Bool)
@@ -452,6 +461,22 @@ mod tests {
         // 最新の日（10/02）は 12:00 までなので、途中と分かる
         assert_eq!(series.through, o.latest);
         assert!(k.spark_partial);
+    }
+
+    /// 「＋ 絞る」の件数の行: 期間とほかの列の絞り込みは入れ、その列の絞り込みは外す（ボードの行の数と揃う）。
+    #[test]
+    fn rows_for_a_column_keep_the_period_and_other_filters_but_not_its_own() {
+        let t = crate::sample::table(2000, parse("2026-10-02 12:00").unwrap());
+        let mut b = board(&t);
+        let in_period = eval(&t, &b).rows;
+        assert_eq!(rows_without(&t, &b, "設備").len(), in_period, "期間の行");
+        b.slicers.push(Filter::is_in("設備", vec!["CR1".into()]));
+        b.slicers.push(Filter::is_in("直", vec!["1直".into()]));
+        let on = eval(&t, &b).rows;
+        let mine = rows_without(&t, &b, "設備");
+        assert!(mine.len() > on, "自分の列の絞り込みは外す");
+        b.slicers.retain(|f| f.column != "設備");
+        assert_eq!(mine.len(), eval(&t, &b).rows, "ほかの列の絞り込みと期間は入れる");
     }
 
     #[test]

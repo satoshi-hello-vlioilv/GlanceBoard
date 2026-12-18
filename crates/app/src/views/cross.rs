@@ -1,7 +1,9 @@
 //! 2 つの項目で数えた答え（gb_core::query::Cross）を描く: 凡例・色分けの横棒（積み上げ）・色分けの推移・クロス集計の表。
 //!
 //! 決め:
-//! - 色は項目ごとに 1 つ（pal::SERIES の順。多い順の 1 番目は藍 = 色分けしないときと同じ色）。「ほか」は灰。
+//! - 色は値ごとに 1 つ（表全体で多い順の n 番目 → pal::SERIES の n 番目。1 番目は藍 = 色分けしないときと同じ色）。
+//!   だから絞っても・期間を変えても・別のパネルでも、同じ値は同じ色（色で覚えた値を探し直さずに済む。v0.6.1 R1）。
+//!   表全体の上位に入らない値は、そのパネルで空いた色を順に使う。「ほか」は灰。
 //! - 凡例はグラフの上に 1 行（目が先に通る所。どの色が何かを知ってから棒を読む。下に置くと、読み終えてから戻る）。
 //!   押すとその値でボードを絞る（棒を押すのと同じ。絞った値は琥珀の輪、ほかは淡く）。
 //! - 横棒の長さと右の数は行の合計（色分けしない横棒と同じ読み方。中の割合は色の幅で）。
@@ -18,12 +20,24 @@ use gb_core::query::{Cross, Key};
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, FontWeight, SharedString, div, relative};
 
-/// 列（色分けの項目）の色。
-pub fn series_color(cols: &[Key], j: usize) -> u32 {
-    match cols[j] {
-        Key::Rest(_) => pal::REST,
-        _ => pal::SERIES[j % pal::SERIES.len()],
-    }
+/// 色分けの項目それぞれの色（keys と同じ順）。order は表全体の値と件数（多い順。ColumnStat::top）。
+pub fn inks(keys: &[Key], order: &[(String, usize)]) -> Vec<u32> {
+    let n = pal::SERIES.len();
+    let rank = |k: &Key| match k {
+        Key::Text(v) => order.iter().position(|(o, _)| o.as_str() == &**v).filter(|&r| r < n),
+        _ => None,
+    };
+    let fixed: Vec<Option<usize>> = keys.iter().map(rank).collect();
+    let mut free = (0..n).filter(|i| !fixed.contains(&Some(*i)));
+    keys.iter()
+        .zip(&fixed)
+        .enumerate()
+        .map(|(j, (k, f))| match (k, f) {
+            (Key::Rest(_), _) => pal::REST,
+            (_, Some(r)) => pal::SERIES[*r],
+            _ => pal::SERIES[free.next().unwrap_or(j % n)],
+        })
+        .collect()
 }
 
 /// 項目が絞り込みの外か（その列で絞っていて、この値は選ばれていない）。
@@ -40,7 +54,7 @@ fn toggle(column: &str, k: &Key) -> Option<impl Fn(&gpui::ClickEvent, &mut gpui:
 }
 
 /// 凡例（色と名前）。押すと色分けの値でボードを絞る。keys は色分けの項目（色の順）。
-pub fn legend(p: &Panel, keys: &[Key], bucket: Option<gb_core::time::Bucket>, b: &Board) -> Div {
+pub fn legend(p: &Panel, keys: &[Key], inks: &[u32], bucket: Option<gb_core::time::Bucket>, b: &Board) -> Div {
     let split = p.split.clone().unwrap_or_default();
     div().flex().flex_wrap().gap_x(u(12.)).gap_y(u(2.)).pb(u(6.)).children(keys.iter().enumerate().map(|(j, k)| {
         let picked = k.is_value() && b.is_picked(&split, &k.text(None));
@@ -56,14 +70,7 @@ pub fn legend(p: &Panel, keys: &[Key], bucket: Option<gb_core::time::Bucket>, b:
             .text_color(c(if picked { pal::PICK_INK } else { pal::SUB }))
             .when(picked, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(faded(b, &split, k) && !picked, |d| d.opacity(0.5))
-            .child(
-                div()
-                    .size(u(10.))
-                    .flex_none()
-                    .rounded(u(2.))
-                    .bg(c(series_color(keys, j)))
-                    .when(picked, |d| d.border_2().border_color(c(pal::PICK))),
-            )
+            .child(div().size(u(10.)).flex_none().rounded(u(2.)).bg(c(inks[j])).when(picked, |d| d.border_2().border_color(c(pal::PICK))))
             .child(name.clone());
         match toggle(&split, k) {
             Some(on) => item
@@ -92,11 +99,12 @@ fn breakdown(head: String, x: &Cross, r: usize, ratio: bool, unit: &str) -> Stri
 }
 
 /// 色分けの横棒（積み上げ）。行を押すと項目の値で絞る。
-pub fn stacked_bars(p: &Panel, x: &Cross, ratio: bool, b: &Board) -> AnyElement {
+pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board) -> AnyElement {
     if x.rows.is_empty() {
         return charts::empty("この期間にはデータがありません").into_any_element();
     }
     let group = p.group.clone().unwrap_or_default();
+    let inks = inks(&x.cols, order);
     let u_ = if ratio { "" } else { unit(p).trim() };
     let max = x.row_total.iter().flatten().cloned().fold(0.0f64, f64::max).max(1e-9);
     let names: Vec<String> = x.rows.iter().map(|k| k.text(None)).collect();
@@ -110,7 +118,7 @@ pub fn stacked_bars(p: &Panel, x: &Cross, ratio: bool, b: &Board) -> AnyElement 
         let sum: f64 = x.row(r).iter().flatten().map(|v| v.max(0.0)).sum::<f64>().max(1e-9);
         let segs = div().h_full().w(relative(width)).min_w(u(2.)).flex().rounded(u(3.)).overflow_hidden().children(
             x.row(r).iter().enumerate().filter(|(_, v)| v.is_some_and(|v| v > 0.0)).map(|(j, v)| {
-                let ink = series_color(&x.cols, j);
+                let ink = inks[j];
                 div()
                     .h_full()
                     .w(relative((v.unwrap_or(0.0) / sum) as f32))
@@ -161,19 +169,20 @@ pub fn stacked_bars(p: &Panel, x: &Cross, ratio: bool, b: &Board) -> AnyElement 
         .flex()
         .flex_col()
         .size_full()
-        .child(legend(p, &x.cols, x.bucket, b))
+        .child(legend(p, &x.cols, &inks, x.bucket, b))
         .child(div().id(("sbars", p.id)).flex_1().min_h_0().overflow_y_scroll().child(list))
         .into_any_element()
 }
 
 /// 色分けの推移（縦棒は積み上げ・線は項目ごと）。
-pub fn trend(p: &Panel, x: &Cross, ratio: bool, b: &Board) -> AnyElement {
+pub fn trend(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board) -> AnyElement {
     let split = p.split.clone().unwrap_or_default();
+    let inks = inks(&x.cols, order);
     let lines = x
         .cols
         .iter()
         .enumerate()
-        .map(|(j, k)| Line { name: k.text(None), values: x.col(j).collect(), color: series_color(&x.cols, j), soft: faded(b, &split, k) })
+        .map(|(j, k)| Line { name: k.text(None), values: x.col(j).collect(), color: inks[j], soft: faded(b, &split, k) })
         .collect();
     let points = Points {
         labels: x.rows.iter().map(|k| k.text(x.bucket)).collect(),
@@ -186,7 +195,7 @@ pub fn trend(p: &Panel, x: &Cross, ratio: bool, b: &Board) -> AnyElement {
         .flex()
         .flex_col()
         .size_full()
-        .child(legend(p, &x.cols, x.bucket, b))
+        .child(legend(p, &x.cols, &inks, x.bucket, b))
         .child(div().flex_1().min_h_0().child(charts::trend(SharedString::from(format!("trend-{}", p.id)), points, p.view == View::Line)))
         .into_any_element()
 }
@@ -338,13 +347,24 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
 mod tests {
     use super::*;
 
-    /// 色分けの色は、多い順の 1 番目が藍（色分けしないときと同じ）。「ほか」は灰。
+    /// 色は値ごとに決まる: 表全体で多い順の n 番目は SERIES[n]（1 番目は藍）。絞って並びや顔ぶれが変わっても同じ色。
+    /// 上位に入らない値は空いた色を使い、1 つのパネルの中で色が重ならない。「ほか」は灰。
     #[test]
-    fn first_series_keeps_the_data_color_and_the_rest_is_grey() {
-        let cols = vec![Key::Text("a".into()), Key::Text("b".into()), Key::Rest(3)];
-        assert_eq!(series_color(&cols, 0), pal::DATA);
-        assert_ne!(series_color(&cols, 1), pal::DATA);
-        assert_eq!(series_color(&cols, 2), pal::REST);
+    fn each_value_keeps_its_colour_whatever_the_order() {
+        let order: Vec<(String, usize)> = ["A", "B", "C", "D", "E", "F", "G"].iter().map(|v| (v.to_string(), 1)).collect();
+        let k = |v: &str| Key::Text(v.into());
+        let all = inks(&[k("A"), k("B"), k("C")], &order);
+        assert_eq!(all, vec![pal::DATA, pal::SERIES[1], pal::SERIES[2]]);
+        // 絞って C が 1 番目・A が無くなっても、B と C の色はそのまま
+        let narrowed = inks(&[k("C"), k("B"), Key::Rest(3)], &order);
+        assert_eq!(narrowed, vec![pal::SERIES[2], pal::SERIES[1], pal::REST]);
+        // 上位 6 に入らない G や表に無い値は、空いた色（A の藍から）を使い、重ならない
+        let odd = inks(&[k("G"), k("B"), k("Z")], &order);
+        assert_eq!(odd[1], pal::SERIES[1]);
+        assert_eq!(odd[0], pal::DATA);
+        assert_eq!(odd[2], pal::SERIES[2]);
+        // 表全体の並びが分からない（数の列など）ときは、出た順に色を配る
+        assert_eq!(inks(&[k("x"), k("y")], &[]), vec![pal::DATA, pal::SERIES[1]]);
     }
 
     /// 升の濃さは 0 で無色、最大で濃く、白い字が読める所まで。

@@ -69,24 +69,26 @@ pub fn bind_keys(cx: &mut App) {
 
 /// 元に戻す・やり直すの 2 つのボタン。説明に「何が戻るか」を書き、戻せる物が無いときは淡くする。
 fn history_buttons(cx: &App) -> impl IntoElement + use<> {
+    // 字のついたボタン（↶ だけでは何のボタンか思い出させる。隣の「↻ 読み直す」と同じ形で、見つけやすく押しやすく。v0.6.1 R2）。
+    // 戻せる物が無いときは淡く（押しても何も起きないことが先に見える）
     let s = state(cx).read(cx);
     let one = |id: &'static str,
-               glyph: &'static str,
+               label: &'static str,
                what: Option<&str>,
                verb: &str,
                keys: &str,
                f: fn(&mut AppState, &mut Context<AppState>)| {
         let on = what.is_some();
         let words = what.map_or(format!("{verb}変更はありません"), |w| format!("{verb}: {w}（{keys}）"));
-        btn_quiet(id, glyph).when(!on, |b| b.opacity(0.35).cursor_default()).tooltip(tip(words)).on_click(move |_, _, cx| {
+        btn(id, label).when(!on, |b| b.opacity(0.4).cursor_default()).tooltip(tip(words)).on_click(move |_, _, cx| {
             if on {
                 state(cx).update(cx, f)
             }
         })
     };
-    div().flex().gap(u(2.)).child(one("undo", "↶", s.next_undo(), "元に戻す", "Ctrl+Z", AppState::undo)).child(one(
+    div().flex().gap(u(4.)).child(one("undo", "↶ 戻す", s.next_undo(), "元に戻す", "Ctrl+Z", AppState::undo)).child(one(
         "redo",
-        "↷",
+        "↷ やり直す",
         s.next_redo(),
         "やり直す",
         "Ctrl+Y",
@@ -131,11 +133,7 @@ const PAD: f32 = 20.0;
 fn column_note(s: &ColumnStat) -> String {
     let mut t = match s.kind {
         Kind::Time => match (s.min, s.max) {
-            (Some(a), Some(z)) => format!(
-                "{}〜{}",
-                gb_core::time::format(a as i64).split(' ').next().unwrap_or(""),
-                gb_core::time::format(z as i64).split(' ').next().unwrap_or("")
-            ),
+            (Some(a), Some(z)) => gb_core::time::date_span(a as i64, z as i64),
             _ => "日時".into(),
         },
         Kind::Bool => "はい/いいえ".into(),
@@ -423,10 +421,7 @@ impl MainView {
         let range =
             out.map(|o| {
                 let when = match o.range {
-                    Some((a, z)) => {
-                        let (a, z) = (gb_core::time::format(a), gb_core::time::format(z - 1));
-                        format!("{}〜{}", a.split(' ').next().unwrap_or(""), z.split(' ').next().unwrap_or(""))
-                    }
+                    Some((a, z)) => gb_core::time::date_span(a, z - 1),
                     None => "全部の行".into(),
                 };
                 div().flex().items_baseline().gap(u(8.)).child(div().text_size(u(fs::MD)).text_color(c(pal::TXT)).child(when)).child(

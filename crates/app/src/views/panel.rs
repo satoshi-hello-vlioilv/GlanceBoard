@@ -13,6 +13,7 @@ use crate::theme::{alpha, c, fs, mono_font, pal, u};
 use crate::widgets::{btn_quiet, tip};
 use gb_core::board::{Board, Panel, Period, View};
 use gb_core::eval::{Kpi, Out, Rows};
+use gb_core::profile::ColumnStat;
 use gb_core::query::Series;
 use gb_core::table::Kind;
 use gpui::prelude::*;
@@ -88,7 +89,9 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
 pub const NARROW_PX: f32 = 280.0;
 
 /// `width` はパネルの外枠の幅（px。分からなければ広いとみなす）。
-pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool, width: f32) -> AnyElement {
+/// stats は表全体の列の性質（色分けの値の色を、表全体で多い順に決めるため）。
+pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], editing: bool, stale: bool, width: f32) -> AnyElement {
+    let order = p.split.as_deref().and_then(|c| stats.iter().find(|s| s.name == c)).map_or(&[][..], |s| s.top.as_slice());
     let id = p.id;
     let narrow = width < NARROW_PX;
     let drag = PanelDrag { id, resize: false, title: p.title().into() };
@@ -169,11 +172,11 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
             }
         },
         Some(Out::Cross { cross: x, ratio }) => match p.view {
-            View::Bar => cross::stacked_bars(p, x, *ratio, b),
-            View::Column | View::Line => cross::trend(p, x, *ratio, b),
+            View::Bar => cross::stacked_bars(p, x, order, *ratio, b),
+            View::Column | View::Line => cross::trend(p, x, order, *ratio, b),
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
         },
-        Some(Out::Points(s)) => super::scatter::scatter(p, s, b),
+        Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b),
         Some(Out::Rows(r)) => table(id, r).into_any_element(),
     };
     div()

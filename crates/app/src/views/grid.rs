@@ -194,6 +194,7 @@ impl MainView {
                 .pb(u(panel::GAP))
         };
         let empty = shown.is_empty().then(|| empty_page(b));
+        let stats = state(cx).read(cx).data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
         let items = shown.into_iter().map(|(p, r)| {
             let r = &r;
             let w = canvas_w * r.w as f32 / COLS as f32 - panel::GAP;
@@ -204,10 +205,15 @@ impl MainView {
                     div().size_full().rounded(u(10.)).border_2().border_dashed().border_color(c(pal::ACC)).bg(alpha(pal::ACC, 0.06)),
                 ),
                 Some((id, true)) if id == p.id => place(r).child(
-                    div().size_full().rounded(u(10.)).border_2().border_color(c(pal::ACC)).child(panel::panel(p, o, b, true, stale, w)),
+                    div()
+                        .size_full()
+                        .rounded(u(10.))
+                        .border_2()
+                        .border_color(c(pal::ACC))
+                        .child(panel::panel(p, o, b, &stats, true, stale, w)),
                 ),
                 _ => {
-                    let cell = place(r).child(panel::panel(p, o, b, editing == Some(p.id), stale, w));
+                    let cell = place(r).child(panel::panel(p, o, b, &stats, editing == Some(p.id), stale, w));
                     match &col {
                         Some((s, over)) => cell.child(drop_slots(p, s, *over == Some(Over::Panel(p.id)))),
                         None => cell,
