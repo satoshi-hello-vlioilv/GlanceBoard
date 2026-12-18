@@ -167,6 +167,8 @@ pub struct MainView {
     focus: FocusHandle,
     /// 引いている最中のパネル
     live: Option<grid::Live>,
+    /// 引いている最中の列（左の欄から）
+    col_live: Option<grid::ColLive>,
     /// 「＋ 絞る」の窓と、その字の欄（探す・下限・上限）
     picker: Option<picker::Picker>,
     /// 「＋ つなぐ」の窓
@@ -244,6 +246,7 @@ impl MainView {
             tables_open: false,
             focus,
             live: None,
+            col_live: None,
             picker: None,
             linker: None,
             page_menu: None,
@@ -410,13 +413,20 @@ impl MainView {
             .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_slicer(i, cx)))
         });
         let problems = out.map(|o| o.problems.clone()).unwrap_or_default();
+        let dragging_column = self.col_live.is_some();
         div()
+            .id("filterbar")
             .flex()
             .flex_none()
             .flex_wrap()
             .items_center()
             .gap(u(12.))
             .min_h(u(52.))
+            // 列を落とすと、その列で絞る窓が開く
+            .drag_over::<grid::ColumnDrag>(|st, _, _, _| st.bg(alpha(pal::PICK, 0.12)))
+            .on_drop(cx.listener(|me, d: &grid::ColumnDrag, window, cx| {
+                me.open_picker_at(Some(d.name.to_string()), Some(window.mouse_position()), cx)
+            }))
             .px(u(PAD))
             .py(u(8.))
             .bg(c(pal::PANE))
@@ -437,8 +447,13 @@ impl MainView {
                     .tooltip(tip("どの列でも、値や範囲でボード全体を絞る（Ctrl+F）"))
                     .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_picker_at(None, Some(e.position()), cx))),
             )
-            .when(b.slicers.is_empty(), |d| {
-                d.child(div().text_size(u(fs::SM)).text_color(c(pal::FAINT)).child("横棒を押しても、その値で絞れます"))
+            .when(b.slicers.is_empty() || dragging_column, |d| {
+                let hint = if dragging_column {
+                    "ここへ落とすと、その列で絞れます"
+                } else {
+                    "横棒を押しても、その値で絞れます"
+                };
+                d.child(div().text_size(u(fs::SM)).text_color(c(if dragging_column { pal::PICK_INK } else { pal::FAINT })).child(hint))
             })
             .when(b.slicers.len() > 1, |d| {
                 d.child(
@@ -482,6 +497,11 @@ impl MainView {
                 .py(u(4.))
                 .rounded(u(8.))
                 .hover(|s| s.bg(c(pal::SURFACE)))
+                // 引いて升の空いた所へ（パネルを作る）・パネルの受け口へ（組み直す）
+                .cursor_grab()
+                .on_drag(grid::ColumnDrag { name: s.name.clone().into() }, |d: &grid::ColumnDrag, _, _, cx| {
+                    cx.new(|_| panel::Ghost(Some(d.name.clone())))
+                })
                 .child(kind_mark(s.kind))
                 .child(
                     div()
@@ -625,6 +645,7 @@ impl MainView {
                             .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_linker(Some(e.position()), cx))),
                     ),
             )
+            .child(div().px(u(16.)).pb(u(6.)).text_size(u(fs::XS)).text_color(c(pal::FAINT)).child("右へ引いて、作る・組み直す・絞る"))
             .children(links)
             .child(div().id("columns").flex_1().min_h_0().overflow_y_scroll().px(u(8.)).children(items))
             .children(

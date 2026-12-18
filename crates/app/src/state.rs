@@ -11,7 +11,8 @@ use gb_core::eval::{self, BoardOut};
 use gb_core::layout::{self, Rect};
 use gb_core::load::{self, SourceInfo};
 use gb_core::profile::{self, ColumnStat};
-use gb_core::query::{Agg, Measure};
+use gb_core::query::Measure;
+use gb_core::slot::{self, Slot};
 use gb_core::store::{self, Saved};
 use gb_core::suggest;
 use gb_core::table::{Kind, Table};
@@ -428,50 +429,60 @@ impl AppState {
 
     /// パネルを足して、組む窓を開く。列を渡せば、その列に合う見せ方で。
     pub fn add_panel(&mut self, column: Option<&str>, cx: &mut Context<Self>) {
-        let Some(d) = &self.data else { return };
-        let Some(b) = &self.board else { return };
-        let id = b.next_panel_id();
-        let p = match column.and_then(|c| d.stat(c)) {
-            Some(s) if s.kind == Kind::Time => {
-                let mut p = Panel::new(id, View::Column, Measure::count());
-                p.bucket = None;
-                p
-            }
-            Some(s) if s.kind == Kind::Bool => Panel::new(id, View::Kpi, Measure::of(Agg::Mean, &s.name)),
-            Some(s) if s.kind.is_numeric() && !s.categorical => Panel::new(id, View::Kpi, Measure::of(Agg::Sum, &s.name)),
-            Some(s) if s.identifier => Panel::new(id, View::Kpi, Measure::of(Agg::Distinct, &s.name)),
-            Some(s) => {
-                let mut p = Panel::new(id, View::Bar, Measure::count());
-                p.group = Some(s.name.clone());
-                p
-            }
-            None => {
-                // まだボードに無い、項目の列で横棒
-                let used: Vec<&str> = b.panels.iter().filter_map(|p| p.group.as_deref()).collect();
-                let g = d
-                    .stats
-                    .iter()
-                    .find(|s| s.categorical && !s.identifier && !used.contains(&s.name.as_str()))
-                    .or(d.stats.iter().find(|s| s.categorical));
-                match g {
-                    Some(g) => {
-                        let mut p = Panel::new(id, View::Bar, Measure::count());
-                        p.group = Some(g.name.clone());
-                        p
-                    }
-                    None => Panel::new(id, View::Kpi, Measure::count()),
-                }
-            }
-        };
-        let time_col = d.stats.iter().find(|s| s.kind == Kind::Time).map(|s| s.name.clone());
-        self.edit(cx, |b| {
-            if p.view.needs_time() && b.time_column.is_none() {
-                b.time_column = time_col;
-            }
-            b.panels.push(Panel { page: b.page, ..p });
-        });
+        let Some(p) = self.new_panel(column) else { return };
+        let id = p.id;
+        self.with_time_column(p.view, cx, |b| b.panels.push(Panel { page: b.page, ..p }));
         self.editing = Some(id);
         self.say("パネルを足しました。右の欄で組み直せます".into(), false, cx);
+    }
+
+    /// 列を升の空いた所へ落とした（その列に合う見せ方のパネルを、落とした所に作る）。
+    pub fn drop_column(&mut self, column: &str, at: Rect, cx: &mut Context<Self>) {
+        let Some(p) = self.new_panel(Some(column)) else { return };
+        let title = p.title();
+        self.with_time_column(p.view, cx, |b| b.insert(p, at));
+        self.say(format!("「{title}」を作りました"), false, cx);
+    }
+
+    /// 列をパネルの受け口へ落とした。
+    pub fn put_column(&mut self, id: u64, put: Slot, column: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.data.as_ref().and_then(|d| d.stat(column)).cloned() else { return };
+        self.update_panel(id, cx, |p| slot::put(p, put, &s));
+        if let Some(t) = self.board.as_ref().and_then(|b| b.panel(id)).map(|p| p.title()) {
+            self.say(format!("「{t}」にしました"), false, cx);
+        }
+    }
+
+    /// 列だけから作るパネル（列が無ければ、まだボードに無い項目の列で横棒）。
+    fn new_panel(&self, column: Option<&str>) -> Option<Panel> {
+        let d = self.data.as_ref()?;
+        let b = self.board.as_ref()?;
+        let id = b.next_panel_id();
+        if let Some(s) = column.and_then(|c| d.stat(c)) {
+            return Some(slot::for_column(id, s));
+        }
+        let used: Vec<&str> = b.panels.iter().filter_map(|p| p.group.as_deref()).collect();
+        let g = d
+            .stats
+            .iter()
+            .find(|s| s.categorical && !s.identifier && !used.contains(&s.name.as_str()))
+            .or(d.stats.iter().find(|s| s.categorical));
+        Some(match g {
+            Some(g) => slot::for_column(id, g),
+            None => Panel::new(id, View::Kpi, Measure::count()),
+        })
+    }
+
+    /// 推移のパネルなら、期間の列が無いときに日時の列を当ててからボードを変える。
+    fn with_time_column(&mut self, view: View, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
+        let time_col = self.data.as_ref().and_then(|d| d.stats.iter().find(|s| s.kind == Kind::Time)).map(|s| s.name.clone());
+        let needs = view.needs_time();
+        self.edit(cx, |b| {
+            if needs && b.time_column.is_none() {
+                b.time_column = time_col;
+            }
+            f(b);
+        });
     }
 
     pub fn update_panel(&mut self, id: u64, cx: &mut Context<Self>, f: impl FnOnce(&mut Panel)) {

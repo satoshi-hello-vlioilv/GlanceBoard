@@ -478,6 +478,30 @@ impl Board {
         }
     }
 
+    /// 新しいパネルを今のページの target に置いたときの、全部の置き場所と、新しいパネルの置き場所（落とす前に見せる形）。
+    pub fn preview_new(&self, view: View, target: Rect) -> (Vec<Rect>, Rect) {
+        let mut all = self.rects();
+        let idx = self.indices(self.page);
+        let mut sub: Vec<Rect> = idx.iter().map(|&j| all[j]).collect();
+        sub.push(target);
+        let moved = layout::arrange(&sub, idx.len(), target.fit(view.min_size()));
+        for (&j, r) in idx.iter().zip(&moved) {
+            all[j] = *r;
+        }
+        (all, moved[idx.len()])
+    }
+
+    /// 新しいパネルを今のページの target に置く（当たったパネルは下へ押される）。
+    pub fn insert(&mut self, mut p: Panel, target: Rect) {
+        let (rects, at) = self.preview_new(p.view, target);
+        for (q, r) in self.panels.iter_mut().zip(rects) {
+            q.at = Some(r);
+        }
+        p.page = self.page;
+        p.at = Some(at);
+        self.panels.push(p);
+    }
+
     /// パネルを写して、すぐ下に置く（下の物は押し下げる）。新しい番号を返す。
     pub fn duplicate(&mut self, id: u64) -> Option<u64> {
         let i = self.panels.iter().position(|p| p.id == id)?;
@@ -660,6 +684,25 @@ mod tests {
         let dup = b.duplicate(b.panels[0].id).unwrap();
         let (a, d) = (b.panel(b.panels[0].id).unwrap().at.unwrap(), b.panel(dup).unwrap().at.unwrap());
         assert_eq!((d.x, d.y, d.w), (a.x, a.bottom(), a.w), "写しはすぐ下");
+    }
+
+    /// 列を升へ落として作ったパネルは、落とした所に入り、当たったパネルは下へ押される（見せた形と同じ）。
+    #[test]
+    fn a_dropped_panel_lands_where_it_was_shown() {
+        let mut b = sample_board();
+        b.settle();
+        let first = b.panels[0].at.unwrap();
+        let target = Rect { x: first.x, y: first.y, w: 8, h: 8 };
+        let (shown, at) = b.preview_new(View::Bar, target);
+        let id = b.next_panel_id();
+        b.insert(Panel::new(id, View::Bar, Measure::count()), target);
+        assert_eq!(b.panel(id).unwrap().at, Some(at));
+        assert_eq!(&b.rects()[..shown.len()], &shown[..]);
+        assert_eq!((at.x, at.y), (target.x, target.y));
+        assert!(b.panels[0].at.unwrap().y >= at.bottom(), "下へ押された");
+        let mut all = b.rects();
+        all.sort_by_key(|r| (r.y, r.x));
+        assert!(all.iter().enumerate().all(|(i, r)| all[i + 1..].iter().all(|o| !o.overlaps(r))));
     }
 
     /// 小さすぎる大きさにはしない（数字が読めなくなる）。
