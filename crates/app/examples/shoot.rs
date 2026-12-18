@@ -82,6 +82,42 @@ fn two_pages(cx: &mut gpui::App) {
     });
 }
 
+/// 条件に合う最初のパネルを変える（変えたパネルの番号）。
+fn change(cx: &mut gpui::App, pick: impl Fn(&gb_core::board::Panel) -> bool, f: impl FnOnce(&mut gb_core::board::Panel)) -> Option<u64> {
+    let id = state(cx).read(cx).board.as_ref()?.panels.iter().find(|p| pick(p))?.id;
+    state(cx).update(cx, |s, cx| s.update_panel(id, cx, f));
+    Some(id)
+}
+
+/// 色分け: 設備ごとの横棒を合金で、件数の推移を設備で、重量の推移を工程で分ける。
+fn split(cx: &mut gpui::App) {
+    use gb_core::board::View;
+    change(cx, |p| p.view == View::Bar && p.group.as_deref() == Some("設備"), |p| p.split = Some("合金".into()));
+    change(cx, |p| p.view == View::Column, |p| p.split = Some("設備".into()));
+    change(cx, |p| p.view == View::Line, |p| p.split = Some("工程".into()));
+}
+
+/// クロス集計: 設備ごとでない方の横棒を 設備 × 合金 の表にして、組む欄を開く。
+fn cross(cx: &mut gpui::App) {
+    use gb_core::board::View;
+    let id = change(
+        cx,
+        |p| p.view == View::Bar && p.group.as_deref() != Some("設備"),
+        |p| {
+            p.view = View::Cross;
+            (p.group, p.split) = (Some("設備".into()), Some("合金".into()));
+        },
+    );
+    if let Some(id) = id
+        && let Some(r) = state(cx).read(cx).board.as_ref().and_then(|b| b.panel(id)).and_then(|p| p.at)
+    {
+        state(cx).update(cx, |s, cx| {
+            s.place_panel(id, gb_core::layout::Rect { w: 16, h: 12, ..r }, cx);
+            s.set_editing(Some(id), cx);
+        });
+    }
+}
+
 fn scenes() -> Vec<Scene> {
     vec![
         ("splash", false, None),
@@ -163,6 +199,19 @@ fn scenes() -> Vec<Scene> {
         ),
         // 足したばかりの空のページ（何をすればよいかの手がかり）
         ("emptypage", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.add_page(cx)))),
+        // 色分け（積み上げの横棒・縦棒、項目ごとの線）
+        ("split", true, Some(|_, cx| split(cx))),
+        // 色分けの値を押して絞った（ほかの色は淡く、凡例に琥珀の輪）
+        (
+            "splitpick",
+            true,
+            Some(|_, cx| {
+                split(cx);
+                state(cx).update(cx, |s, cx| s.toggle_value("合金", "A5052", cx));
+            }),
+        ),
+        // クロス集計の表と、行・列を選ぶ組む欄
+        ("cross", true, Some(|_, cx| cross(cx))),
         (
             "editor",
             true,

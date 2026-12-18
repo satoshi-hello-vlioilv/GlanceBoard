@@ -87,10 +87,12 @@ pub enum View {
     Line,
     /// 明細の表
     Table,
+    /// 2 つの項目の組ごとの数（濃いほど多い表）
+    Cross,
 }
 
 impl View {
-    pub const ALL: [View; 5] = [View::Kpi, View::Bar, View::Column, View::Line, View::Table];
+    pub const ALL: [View; 6] = [View::Kpi, View::Bar, View::Column, View::Line, View::Cross, View::Table];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -99,6 +101,7 @@ impl View {
             View::Column => "推移（棒）",
             View::Line => "推移（線）",
             View::Table => "明細",
+            View::Cross => "クロス集計",
         }
     }
 
@@ -110,6 +113,7 @@ impl View {
             View::Column => "日・週・月ごとの量の移り変わり",
             View::Line => "平均・率などの移り変わり",
             View::Table => "行そのものを、新しい順に見る",
+            View::Cross => "設備 × 合金 のように 2 つの項目の組を表で。濃いほど多い",
         }
     }
 
@@ -118,13 +122,18 @@ impl View {
         matches!(self, View::Column | View::Line)
     }
 
+    /// 色分け（もう 1 つの項目）を使えるか。
+    pub fn can_split(self) -> bool {
+        matches!(self, View::Bar | View::Column | View::Line | View::Cross)
+    }
+
     /// これより小さくすると中身が読めない大きさ（24 列の升の列・段）。
     pub fn min_size(self) -> (u8, u16) {
         match self {
             View::Kpi => (4, 4),
             View::Bar => (5, 5),
             View::Column | View::Line => (6, 5),
-            View::Table => (8, 6),
+            View::Table | View::Cross => (8, 6),
         }
     }
 
@@ -135,6 +144,7 @@ impl View {
             View::Bar => Size { w: 4, h: 2 },
             View::Column | View::Line => Size { w: 8, h: 2 },
             View::Table => Size { w: 12, h: 3 },
+            View::Cross => Size { w: 8, h: 3 },
         }
     }
 }
@@ -158,6 +168,9 @@ pub struct Panel {
     /// 項目の列（横棒）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// 色分けの列（棒・推移を積み上げ・線で分ける。クロス集計では列の見出し）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
     /// 時の区切り（推移。None は期間の長さから自動）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bucket: Option<Bucket>,
@@ -195,6 +208,7 @@ impl Panel {
             view,
             measure,
             group: None,
+            split: None,
             bucket: None,
             top: default_top(),
             columns: vec![],
@@ -211,14 +225,19 @@ impl Panel {
             return self.title.clone();
         }
         let m = self.measure.label();
+        let by = self.split.as_deref().map(|s| format!("（{s}別）")).unwrap_or_default();
         match self.view {
             View::Kpi => m,
             View::Bar => match &self.group {
-                Some(g) => format!("{g}ごとの{m}"),
+                Some(g) => format!("{g}ごとの{m}{by}"),
                 None => m,
             },
-            View::Column | View::Line => format!("{m}の推移"),
+            View::Column | View::Line => format!("{m}の推移{by}"),
             View::Table => "明細".into(),
+            View::Cross => match (&self.group, &self.split) {
+                (Some(g), Some(s)) => format!("{g} × {s} の{m}"),
+                _ => format!("{m}のクロス集計"),
+            },
         }
     }
 }

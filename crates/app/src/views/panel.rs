@@ -6,7 +6,8 @@
 //! - 操作（組む・写す・外す）はいつも見せる（隠すと、あることに気づけない）。目を引かないよう淡い色で、指を乗せると濃く。
 //! - 見出しの左の ⠿ と見出しを引くと動かせる（指の形が変わる）。右下の角を引くと大きさが変わる。
 
-use super::charts::{self, Points, value_text};
+use super::charts::{self, Line, Points, value_text};
+use super::cross;
 use crate::state::state;
 use crate::theme::{alpha, c, fs, mono_font, pal, u};
 use crate::widgets::{btn_quiet, tip};
@@ -27,38 +28,44 @@ fn compare_words(p: &Period) -> Option<String> {
     }
 }
 
-fn unit(p: &Panel) -> &'static str {
+pub(super) fn unit(p: &Panel) -> &'static str {
     if p.measure.agg == gb_core::query::Agg::Count { " 件" } else { "" }
 }
 
 /// パネルの控えの言葉（何で数えたか）。見えている物と合う言葉にする（数えた答えがあれば、それに合わせる）。
 fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
-    let series = match out {
-        Some(Out::Series { series, .. }) => Some(series),
-        _ => None,
+    // 見えている項目の数（「ほか」にまとめた物は数えない）・残した数・区切り・途中の時刻
+    let (shown, rest, bucket, through) = match out {
+        Some(Out::Series { series: s, .. }) => (s.keys.len(), s.rest.map_or(0, |r| r.0), s.bucket, s.through),
+        Some(Out::Cross { cross: x, .. }) => {
+            (x.rows.iter().filter(|k| !matches!(k, gb_core::query::Key::Rest(_))).count(), x.rest_rows, x.bucket, x.through)
+        }
+        _ => (0, 0, None, None),
     };
+    let counted = matches!(out, Some(Out::Series { .. } | Out::Cross { .. }));
     let mut parts = vec![];
     match p.view {
         View::Kpi => parts.push(b.period.label()),
-        View::Bar => parts.push(match series {
-            Some(s) => match s.rest {
-                Some((n, _)) => format!("多い順 · 上位 {} / 全 {} 種類", s.keys.len(), s.keys.len() + n),
-                None => format!("多い順 · 全 {} 種類", s.keys.len()),
-            },
-            None => format!("多い順 {} 件", p.top),
+        View::Bar | View::Cross => parts.push(match (counted, rest) {
+            (false, _) => format!("多い順 {} 件", p.top),
+            (true, 0) => format!("多い順 · 全 {shown} 種類"),
+            (true, n) => format!("多い順 · 上位 {shown} / 全 {} 種類", shown + n),
         }),
         View::Column | View::Line => {
-            let bucket = series.and_then(|s| s.bucket).or(p.bucket);
+            let bucket = bucket.or(p.bucket);
             parts.push(match (bucket, p.bucket) {
                 (Some(k), Some(_)) => k.label().to_string(),
                 (Some(k), None) => format!("{}（自動）", k.label()),
                 (None, _) => "区切りは自動".into(),
             });
-            if let Some(t) = series.and_then(|s| s.through) {
+            if let Some(t) = through {
                 parts.push(format!("最後は {} まで", gb_core::time::short(t, t)));
             }
         }
         View::Table => parts.push("新しい順".into()),
+    }
+    if let (Some(sp), true) = (&p.split, p.view != View::Cross && p.view.can_split()) {
+        parts.push(format!("色分け: {sp}"));
     }
     if !p.filters.is_empty() {
         parts.push(p.filters.iter().map(|f| f.label()).collect::<Vec<_>>().join("・"));
@@ -145,14 +152,19 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, editing: bool, stale: bool
             View::Bar => bars(p, series, *ratio, b),
             _ => {
                 let labels = series.keys.iter().map(|k| k.text(series.bucket)).collect();
-                let values = series.values.iter().map(|v| v.unwrap_or(0.0)).collect();
+                let line = Line { name: p.measure.label(), values: series.values.clone(), color: pal::DATA, soft: false };
                 let through = series.through.map(|t| gb_core::time::short(t, t));
                 charts::trend(
                     SharedString::from(format!("trend-{id}")),
-                    Points { labels, values, ratio: *ratio, unit: unit(p).trim().to_string(), through },
+                    Points { labels, lines: vec![line], ratio: *ratio, unit: unit(p).trim().to_string(), through },
                     p.view == View::Line,
                 )
             }
+        },
+        Some(Out::Cross { cross: x, ratio }) => match p.view {
+            View::Bar => cross::stacked_bars(p, x, *ratio, b),
+            View::Column | View::Line => cross::trend(p, x, *ratio, b),
+            _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
         },
         Some(Out::Rows(r)) => table(id, r).into_any_element(),
     };
@@ -337,7 +349,7 @@ const LABEL_MAX: f32 = 168.0;
 
 /// 項目の名前の欄の幅（いちばん長い名前に合わせる）。
 /// 欄を広さの割合で決めると、広いパネルで名前と棒が離れ、どの名前の棒か目で追いにくい（近接の要因）。
-fn label_width(labels: &[String]) -> f32 {
+pub(super) fn label_width(labels: &[String]) -> f32 {
     let em = labels.iter().map(|l| l.chars().map(|ch| if ch.is_ascii() { 0.62 } else { 1.0 }).sum::<f32>()).fold(0.0, f32::max);
     (em * fs::SM + 6.0).clamp(28.0, LABEL_MAX)
 }
