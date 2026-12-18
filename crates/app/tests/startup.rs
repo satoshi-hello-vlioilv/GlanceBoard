@@ -26,9 +26,10 @@ fn time_to_main(limit: Duration, open_sample: bool) -> Option<Duration> {
         }
         st
     });
+    // 起動画面は作られたときから時間を数える。量りはその前から始め、起動画面の時間より短く量らないようにする
+    let t0 = Instant::now();
     let win = cx.add_window(|_, cx| Splash::new(st.clone(), ICON_PNG.to_vec(), cx));
     cx.update(|cx| cx.spawn(async move |cx| startup::watch(win, cx).await).detach());
-    let t0 = Instant::now();
     let mut got = None;
     while t0.elapsed() < limit {
         std::thread::sleep(Duration::from_millis(20));
