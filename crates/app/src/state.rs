@@ -91,6 +91,8 @@ pub struct AppState {
     removed: Option<Board>,
     /// 数え直しの番号（古い答えを捨てる）
     eval_gen: u64,
+    /// 前に数えた答え（その時の表と組で。表が替わったら使わない）
+    memo: Option<(Arc<Table>, Arc<eval::Memo>)>,
     load_gen: u64,
     _watch: Task<()>,
 }
@@ -199,6 +201,7 @@ impl AppState {
             note: None,
             removed: None,
             eval_gen: 0,
+            memo: None,
             load_gen: 0,
             _watch: watch,
         }
@@ -356,6 +359,7 @@ impl AppState {
         self.data = None;
         self.board = None;
         self.out = None;
+        self.memo = None;
         self.editing = None;
         self.saved.active = None;
         self.persist(cx);
@@ -766,11 +770,17 @@ impl AppState {
         let token = self.eval_gen;
         self.computing = true;
         let (t, b) = (d.table.clone(), b.clone());
-        let task = cx.background_spawn(async move { eval::eval(&t, &b) });
+        // 同じ表で前に数えた答えがあれば、変わったパネルだけ数える
+        let memo = self.memo.as_ref().filter(|(mt, _)| Arc::ptr_eq(mt, &t)).map(|(_, m)| m.clone()).unwrap_or_default();
+        let task = cx.background_spawn(async move {
+            let (out, memo) = eval::eval_with(&t, &b, &memo);
+            (out, t, memo)
+        });
         cx.spawn(async move |this, cx| {
-            let out = task.await;
+            let (out, t, memo) = task.await;
             let _ = this.update(cx, |s, cx| {
                 if s.eval_gen == token {
+                    s.memo = Some((t, Arc::new(memo)));
                     s.out = Some(Arc::new(out));
                     s.computing = false;
                     cx.notify();
