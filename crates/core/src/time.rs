@@ -160,6 +160,14 @@ pub fn format(ms: i64) -> String {
     }
 }
 
+/// 日付の範囲の字（「2026/08/20〜12/18」。年が同じなら後ろの年を省く。違えば両方に年）。z は範囲に含む最後の時刻。
+/// 左の欄のような狭い所でも終わりの日まで読める（「2026/08/20〜2026/1…」と切れない）。
+pub fn date_span(a: i64, z: i64) -> String {
+    let (a, z) = (to_naive(a), to_naive(z));
+    let tail = if a.year() == z.year() { z.format("%m/%d") } else { z.format("%Y/%m/%d") };
+    format!("{}〜{}", a.format("%Y/%m/%d"), tail)
+}
+
 /// 短い日時の字（「10/2 14:05」。今年でなければ年も）。
 pub fn short(ms: i64, now: i64) -> String {
     let n = to_naive(ms);
@@ -232,5 +240,7 @@ mod tests {
         assert_eq!(format(at("2026-10-02 08:15")), "2026/10/02 08:15");
         assert_eq!(format(at("2026-10-02 08:15:09")), "2026/10/02 08:15:09");
         assert_eq!(span_words(3 * DAY + HOUR), "3 日");
+        assert_eq!(date_span(at("2026-08-20 06:00"), at("2026-12-18 14:59")), "2026/08/20〜12/18");
+        assert_eq!(date_span(at("2025-12-20"), at("2026-01-05")), "2025/12/20〜2026/01/05");
     }
 }
