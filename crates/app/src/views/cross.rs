@@ -27,7 +27,7 @@ pub fn series_color(cols: &[Key], j: usize) -> u32 {
 }
 
 /// 項目が絞り込みの外か（その列で絞っていて、この値は選ばれていない）。
-fn faded(b: &Board, column: &str, k: &Key) -> bool {
+pub fn faded(b: &Board, column: &str, k: &Key) -> bool {
     b.slices(column) && !(k.is_value() && b.is_picked(column, &k.text(None)))
 }
 
@@ -39,12 +39,12 @@ fn toggle(column: &str, k: &Key) -> Option<impl Fn(&gpui::ClickEvent, &mut gpui:
     })
 }
 
-/// 凡例（色と名前）。押すと色分けの値でボードを絞る。
-pub fn legend(p: &Panel, x: &Cross, b: &Board) -> Div {
+/// 凡例（色と名前）。押すと色分けの値でボードを絞る。keys は色分けの項目（色の順）。
+pub fn legend(p: &Panel, keys: &[Key], bucket: Option<gb_core::time::Bucket>, b: &Board) -> Div {
     let split = p.split.clone().unwrap_or_default();
-    div().flex().flex_wrap().gap_x(u(12.)).gap_y(u(2.)).pb(u(6.)).children(x.cols.iter().enumerate().map(|(j, k)| {
+    div().flex().flex_wrap().gap_x(u(12.)).gap_y(u(2.)).pb(u(6.)).children(keys.iter().enumerate().map(|(j, k)| {
         let picked = k.is_value() && b.is_picked(&split, &k.text(None));
-        let name = k.text(x.bucket);
+        let name = k.text(bucket);
         let item = div()
             .id(("legend", p.id * 100 + j as u64))
             .flex()
@@ -61,7 +61,7 @@ pub fn legend(p: &Panel, x: &Cross, b: &Board) -> Div {
                     .size(u(10.))
                     .flex_none()
                     .rounded(u(2.))
-                    .bg(c(series_color(&x.cols, j)))
+                    .bg(c(series_color(keys, j)))
                     .when(picked, |d| d.border_2().border_color(c(pal::PICK))),
             )
             .child(name.clone());
@@ -75,7 +75,7 @@ pub fn legend(p: &Panel, x: &Cross, b: &Board) -> Div {
                     format!("「{name}」でボード全体を絞る")
                 }))
                 .on_click(on),
-            None => item.tooltip(tip(format!("色の数に入らなかった {} の合計", split))),
+            None => item.tooltip(tip(format!("色の数に入らなかった {split}（灰色）"))),
         }
     }))
 }
@@ -161,7 +161,7 @@ pub fn stacked_bars(p: &Panel, x: &Cross, ratio: bool, b: &Board) -> AnyElement 
         .flex()
         .flex_col()
         .size_full()
-        .child(legend(p, x, b))
+        .child(legend(p, &x.cols, x.bucket, b))
         .child(div().id(("sbars", p.id)).flex_1().min_h_0().overflow_y_scroll().child(list))
         .into_any_element()
 }
@@ -186,7 +186,7 @@ pub fn trend(p: &Panel, x: &Cross, ratio: bool, b: &Board) -> AnyElement {
         .flex()
         .flex_col()
         .size_full()
-        .child(legend(p, x, b))
+        .child(legend(p, &x.cols, x.bucket, b))
         .child(div().flex_1().min_h_0().child(charts::trend(SharedString::from(format!("trend-{}", p.id)), points, p.view == View::Line)))
         .into_any_element()
 }

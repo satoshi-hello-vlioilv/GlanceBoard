@@ -89,10 +89,14 @@ pub enum View {
     Table,
     /// 2 つの項目の組ごとの数（濃いほど多い表）
     Cross,
+    /// 2 つの数の列の関係（行ごとの点と、引いた直線）
+    Scatter,
+    /// 項目の値を並べて、押して絞る札（ボード全体に効く）
+    Slicer,
 }
 
 impl View {
-    pub const ALL: [View; 6] = [View::Kpi, View::Bar, View::Column, View::Line, View::Cross, View::Table];
+    pub const ALL: [View; 8] = [View::Kpi, View::Bar, View::Column, View::Line, View::Cross, View::Scatter, View::Slicer, View::Table];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -102,6 +106,8 @@ impl View {
             View::Line => "推移（線）",
             View::Table => "明細",
             View::Cross => "クロス集計",
+            View::Scatter => "散布図",
+            View::Slicer => "スライサー",
         }
     }
 
@@ -114,6 +120,8 @@ impl View {
             View::Line => "平均・率などの移り変わり",
             View::Table => "行そのものを、新しい順に見る",
             View::Cross => "設備 × 合金 のように 2 つの項目の組を表で。濃いほど多い",
+            View::Scatter => "板厚と重量のように、2 つの数の関係を点で",
+            View::Slicer => "値を並べて、押してボード全体を絞る",
         }
     }
 
@@ -124,7 +132,7 @@ impl View {
 
     /// 色分け（もう 1 つの項目）を使えるか。
     pub fn can_split(self) -> bool {
-        matches!(self, View::Bar | View::Column | View::Line | View::Cross)
+        matches!(self, View::Bar | View::Column | View::Line | View::Cross | View::Scatter)
     }
 
     /// これより小さくすると中身が読めない大きさ（24 列の升の列・段）。
@@ -134,6 +142,8 @@ impl View {
             View::Bar => (5, 5),
             View::Column | View::Line => (6, 5),
             View::Table | View::Cross => (8, 6),
+            View::Scatter => (6, 6),
+            View::Slicer => (4, 4),
         }
     }
 
@@ -145,6 +155,8 @@ impl View {
             View::Column | View::Line => Size { w: 8, h: 2 },
             View::Table => Size { w: 12, h: 3 },
             View::Cross => Size { w: 8, h: 3 },
+            View::Scatter => Size { w: 6, h: 3 },
+            View::Slicer => Size { w: 3, h: 2 },
         }
     }
 }
@@ -168,6 +180,9 @@ pub struct Panel {
     /// 項目の列（横棒）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// 散布図の横の列（縦は measure の列）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<String>,
     /// 色分けの列（棒・推移を積み上げ・線で分ける。クロス集計では列の見出し）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<String>,
@@ -208,6 +223,7 @@ impl Panel {
             view,
             measure,
             group: None,
+            x: None,
             split: None,
             bucket: None,
             top: default_top(),
@@ -238,6 +254,11 @@ impl Panel {
                 (Some(g), Some(s)) => format!("{g} × {s} の{m}"),
                 _ => format!("{m}のクロス集計"),
             },
+            View::Scatter => match (&self.x, &self.measure.column) {
+                (Some(x), Some(y)) => format!("{x} と {y}{by}"),
+                _ => "散布図".into(),
+            },
+            View::Slicer => self.group.as_deref().map_or("スライサー".into(), |g| format!("{g}で絞る")),
         }
     }
 }
@@ -502,6 +523,11 @@ impl Board {
         self.slicers
             .iter()
             .any(|f| f.column == column && matches!(&f.cond, crate::query::Cond::In { values } if values.iter().any(|v| v == value)))
+    }
+
+    /// その列の絞り込みをすべて外す（スライサーの「すべて」）。
+    pub fn clear_column(&mut self, column: &str) {
+        self.slicers.retain(|f| f.column != column);
     }
 
     /// 列でスライサーを使っているか。

@@ -57,7 +57,8 @@ pub fn table(n: usize, end: i64) -> Table {
         let a = *rng.pick(&ALLOYS);
         let t = (0.006 + rng.next() * rng.next() * 2.0 * 1000.0).round() / 1000.0;
         let w = [1020, 1250, 1270, 1540][(rng.next() * 4.0) as usize % 4];
-        let kg = (800.0 + rng.next() * 5200.0).round();
+        // 重さは板厚と幅に沿う（長さはまちまち）。散布図で「厚いほど重い」が見える作り物
+        let kg = ((600.0 + rng.next() * 2600.0) * (0.5 + t) * w as f64 / 1270.0).round();
         let dur = (mins as f64 * (0.7 + rng.next() * 0.6)) as i64 * MIN;
         let r = rng.next();
         let mut acc = 0.0;

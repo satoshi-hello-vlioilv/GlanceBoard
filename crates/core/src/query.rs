@@ -444,6 +444,115 @@ pub fn by_time(t: &Table, rows: &[u32], column: &str, m: &Measure, bucket: Optio
     Ok(s)
 }
 
+/// 散布図に描く点の数の上限（これより多い行は、表の並びのまま等しい間隔で間引く。形は変わらず、描く速さが一定）。
+pub const SCATTER_MAX: usize = 4000;
+
+/// 散布図（行ごとの点）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scatter {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    /// 点の色（keys の番号）。色分けが無ければ空
+    pub color: Vec<u8>,
+    /// 色分けの項目（多い順。上位に入らなかった物は最後の Key::Rest）
+    pub keys: Vec<Key>,
+    /// 両方の値がある行の数（描く点は、これを間引いた物）
+    pub points: usize,
+    /// 両方の値がある全部の行で引いた直線（2 点以上で、どちらも一定でないとき）
+    pub fit: Option<Fit>,
+    pub x_span: (f64, f64),
+    pub y_span: (f64, f64),
+    /// 横が日時の列（ms）
+    pub x_time: bool,
+}
+
+/// 最小二乗の直線 y = slope·x + intercept と、相関の強さ r（-1〜1）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub slope: f64,
+    pub intercept: f64,
+    pub r: f64,
+}
+
+/// 行ごとの点を集める。横は数か日時の列、縦は数の列。split（列と色の数）で色を分ける。
+pub fn scatter(t: &Table, rows: &[u32], x: &str, y: &str, split: Option<(&str, usize)>, limit: usize) -> Result<Scatter, String> {
+    let (cx, cy) = (t.need(x)?, t.need(y)?);
+    if !(cx.kind().is_numeric() || cx.kind() == Kind::Time) {
+        return Err(format!("列「{x}」は数の列ではありません（散布図の横は数か日時の列）"));
+    }
+    if !cy.kind().is_numeric() {
+        return Err(format!("列「{y}」は数の列ではありません（散布図の縦は数の列）"));
+    }
+    let both: Vec<u32> = rows.iter().copied().filter(|&r| cx.num(r as usize).is_some() && cy.num(r as usize).is_some()).collect();
+    let n = both.len();
+    let at = |r: u32| (cx.num(r as usize).unwrap_or(0.0), cy.num(r as usize).unwrap_or(0.0));
+    // 直線と範囲は間引く前の全部の行で（間引きで答えが揺れない）
+    let (mut sx, mut sy) = (0.0, 0.0);
+    let (mut xs, mut ys) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
+    for &r in &both {
+        let (a, b) = at(r);
+        (sx, sy) = (sx + a, sy + b);
+        xs = (xs.0.min(a), xs.1.max(a));
+        ys = (ys.0.min(b), ys.1.max(b));
+    }
+    let fit = (n >= 2)
+        .then(|| {
+            let (mx, my) = (sx / n as f64, sy / n as f64);
+            let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
+            for &r in &both {
+                let (a, b) = at(r);
+                let (dx, dy) = (a - mx, b - my);
+                (sxx, syy, sxy) = (sxx + dx * dx, syy + dy * dy, sxy + dx * dy);
+            }
+            (sxx > 0.0 && syy > 0.0).then(|| {
+                let slope = sxy / sxx;
+                Fit { slope, intercept: my - slope * mx, r: sxy / (sxx * syy).sqrt() }
+            })
+        })
+        .flatten();
+    // 色分け: 多い順に top 色、残りは「ほか」
+    let (keys, slot) = match split {
+        Some((column, top)) => {
+            let k = keyed(t, &both, Axis::Cat { column, top })?;
+            let mut count = vec![0usize; k.keys.len()];
+            for &c in &k.code {
+                count[c as usize] += 1;
+            }
+            let mut order: Vec<usize> = (0..count.len()).filter(|&i| count[i] > 0).collect();
+            order.sort_by(|&a, &b| count[b].cmp(&count[a]).then_with(|| k.keys[a].text(None).cmp(&k.keys[b].text(None))));
+            let top = top.clamp(1, u8::MAX as usize - 1);
+            let rest = order.len().saturating_sub(top);
+            let mut slot = vec![top as u8; count.len()];
+            let mut keys = vec![];
+            for (pos, &i) in order.iter().take(top).enumerate() {
+                slot[i] = pos as u8;
+                keys.push(k.keys[i].clone());
+            }
+            if rest > 0 {
+                keys.push(Key::Rest(rest));
+            }
+            (keys, k.code.into_iter().map(|c| slot[c as usize]).collect::<Vec<u8>>())
+        }
+        None => (vec![], vec![]),
+    };
+    // 間引く（表の並びのまま等しい間隔で）
+    let take = n.min(limit.max(1));
+    let mut out = Scatter { keys, points: n, fit, x_time: cx.kind() == Kind::Time, ..Default::default() };
+    if n > 0 {
+        (out.x_span, out.y_span) = (xs, ys);
+    }
+    for i in 0..take {
+        let j = if take == n { i } else { i * n / take };
+        let (a, b) = at(both[j]);
+        out.x.push(a);
+        out.y.push(b);
+        if !slot.is_empty() {
+            out.color.push(slot[j]);
+        }
+    }
+    Ok(out)
+}
+
 /// 項目の分け方（クロス集計の行・列）。
 #[derive(Clone, Copy, Debug)]
 pub enum Axis<'a> {
@@ -793,6 +902,25 @@ mod tests {
         assert_eq!(sorted_rows(&t, &all, Some(("重量", true)), 3), vec![2, 0, 1]);
         assert_eq!(sorted_rows(&t, &all, Some(("重量", false)), 6).last(), Some(&4), "値なしは最後");
         assert_eq!(time_span(&t, None, "開始"), Some((parse("2026-10-01 08:00").unwrap(), parse("2026-10-04 23:00").unwrap())));
+    }
+
+    #[test]
+    fn scatter_fits_a_line_on_every_row_and_thins_the_points() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        // ロット(1,2,1,3,4,4) と 重量(10,5,20,1,-,4): 重量の無い 1 行は点にしない
+        let s = scatter(&t, &all, "ロット", "重量", Some(("設備", 1)), 3).unwrap();
+        assert_eq!(s.points, 5);
+        assert_eq!(s.x.len(), 3, "3 点に間引く");
+        assert_eq!((s.x_span, s.y_span), ((1., 4.), (1., 20.)), "範囲は間引く前の全部で");
+        let f = s.fit.unwrap();
+        assert!(f.r < -0.5 && f.slope < 0.0, "ロットが大きいほど軽い: {f:?}");
+        // 色: CR1(2 点) が 1 色目、残り 3 つ（ANF・SL2・空白）は「ほか」
+        assert_eq!(s.keys, vec![Key::Text("CR1".into()), Key::Rest(3)]);
+        assert!(s.color.iter().all(|&c| c <= 1));
+        assert!(scatter(&t, &all, "設備", "重量", None, 10).is_err(), "文字の列は横に使えない");
+        let one = scatter(&t, &all[..1], "ロット", "重量", None, 10).unwrap();
+        assert_eq!((one.points, one.fit), (1, None), "1 点では直線を引かない");
     }
 
     #[test]
