@@ -16,7 +16,7 @@ mod slicer;
 pub mod splash;
 pub mod welcome;
 
-use crate::state::{Data, Note, state};
+use crate::state::{AppState, Data, Note, state};
 use crate::theme::{alpha, c, fs, pal, u};
 use crate::widgets::{Tone, btn, btn_primary, btn_quiet, chip, heading, kind_mark, seg, seg_btn, tip};
 use gb_core::board::{Board, Period};
@@ -35,7 +35,7 @@ actions!(
     gb,
     [
         OpenFile, Reload, AddPanel, AddFilter, CloseTop, MoveLeft, MoveRight, MoveUp, MoveDown, Wider, Narrower, Taller, Shorter, PrevPage,
-        NextPage
+        NextPage, Undo, Redo
     ]
 );
 
@@ -51,6 +51,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseTop, Some(CONTEXT)),
         KeyBinding::new("ctrl-pageup", PrevPage, Some(CONTEXT)),
         KeyBinding::new("ctrl-pagedown", NextPage, Some(CONTEXT)),
+        // 字を打っている欄の中では、欄の Ctrl+Z（打った字を戻す）が先に効く
+        KeyBinding::new("ctrl-z", Undo, Some(CONTEXT)),
+        KeyBinding::new("ctrl-y", Redo, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-z", Redo, Some(CONTEXT)),
         // 組んでいるパネルを動かす・大きさを変える
         KeyBinding::new("left", MoveLeft, Some(CONTEXT)),
         KeyBinding::new("right", MoveRight, Some(CONTEXT)),
@@ -61,6 +65,33 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", Taller, Some(CONTEXT)),
         KeyBinding::new("shift-up", Shorter, Some(CONTEXT)),
     ]);
+}
+
+/// 元に戻す・やり直すの 2 つのボタン。説明に「何が戻るか」を書き、戻せる物が無いときは淡くする。
+fn history_buttons(cx: &App) -> impl IntoElement + use<> {
+    let s = state(cx).read(cx);
+    let one = |id: &'static str,
+               glyph: &'static str,
+               what: Option<&str>,
+               verb: &str,
+               keys: &str,
+               f: fn(&mut AppState, &mut Context<AppState>)| {
+        let on = what.is_some();
+        let words = what.map_or(format!("{verb}変更はありません"), |w| format!("{verb}: {w}（{keys}）"));
+        btn_quiet(id, glyph).when(!on, |b| b.opacity(0.35).cursor_default()).tooltip(tip(words)).on_click(move |_, _, cx| {
+            if on {
+                state(cx).update(cx, f)
+            }
+        })
+    };
+    div().flex().gap(u(2.)).child(one("undo", "↶", s.next_undo(), "元に戻す", "Ctrl+Z", AppState::undo)).child(one(
+        "redo",
+        "↷",
+        s.next_redo(),
+        "やり直す",
+        "Ctrl+Y",
+        AppState::redo,
+    ))
 }
 
 /// ファイルを選ぶ窓を出して、選んだ物を開く。
@@ -320,6 +351,7 @@ impl MainView {
             .child(source)
             .child(div().flex_1())
             .child(div().text_size(u(fs::SM)).child(status))
+            .child(history_buttons(cx))
             .child(
                 btn("reload", "↻ 読み直す")
                     .tooltip(tip("ファイルを読み直す（F5）。ファイルが書き換わったら自動でも読み直します"))
@@ -682,15 +714,15 @@ impl MainView {
                     .text_size(u(fs::MD))
                     .shadow_lg()
                     .child(n.text.clone())
-                    .when(n.undo, |d| {
+                    .when_some(n.act, |d, act| {
                         d.child(
                             div()
-                                .id("undo")
+                                .id("note-act")
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(pal::PICK))
                                 .cursor_pointer()
-                                .child("元に戻す")
-                                .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.undo_remove(cx))),
+                                .child(act.label())
+                                .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.note_act(act, cx))),
                         )
                     })
                     .child(
@@ -737,6 +769,8 @@ impl Render for MainView {
             .on_action(cx.listener(|_, _: &Shorter, _, cx| nudge(cx, (0, 0, 0, -1))))
             .on_action(|_: &PrevPage, _, cx| state(cx).update(cx, |s, cx| s.step_page(-1, cx)))
             .on_action(|_: &NextPage, _, cx| state(cx).update(cx, |s, cx| s.step_page(1, cx)))
+            .on_action(|_: &Undo, _, cx| state(cx).update(cx, |s, cx| s.undo(cx)))
+            .on_action(|_: &Redo, _, cx| state(cx).update(cx, |s, cx| s.redo(cx)))
             .on_action(cx.listener(|me, _: &CloseTop, _, cx| {
                 if me.page_menu.is_some() {
                     me.page_menu = None;
