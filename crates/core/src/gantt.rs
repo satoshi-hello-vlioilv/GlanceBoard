@@ -9,7 +9,7 @@
 
 use crate::query::{BLANK, Key, key_text};
 use crate::table::{Kind, Table};
-use crate::time::Bucket;
+use crate::time::{Bucket, DAY, HOUR};
 use foldhash::{HashMap, HashMapExt};
 
 /// 1 つの行の中で、重なる棒を分ける段の上限（これを超えると、いちばん早く空く段に重ねる）。
@@ -178,8 +178,28 @@ pub fn gantt(t: &Table, rows: &[u32], s: &Spec) -> Result<Gantt, String> {
     for (l, e) in lanes.iter_mut().zip(&ends) {
         l.levels = (e.len() as u16).max(1);
     }
-    let bucket = s.bucket.unwrap_or_else(|| Bucket::auto(span.1 - span.0));
+    let bucket = s.bucket.unwrap_or_else(|| auto_bucket(span, &raw));
     Ok(Gantt { lanes, keys, span, bucket, items, drawn, open, bad, rest_lanes, latest: s.latest })
+}
+
+/// 目盛りを選んでいないときの目盛り: 期間の長さから決める目盛りと、棒の長さ（真ん中の値）から決める目盛りの、細かい方。
+/// 30 日に 1 時間ほどの棒が並ぶ表を日の目盛りで描くと、棒が点になって読めない。細かい目盛りなら、入らない分は
+/// 左右へ送る窓になる（最新の側から見せる）。
+pub fn auto_bucket(span: (i64, i64), bars: &[(u32, i64, i64, bool)]) -> Bucket {
+    let by_span = Bucket::auto(span.1 - span.0);
+    let mut lens: Vec<i64> = bars.iter().map(|b| (b.2 - b.1).max(0)).collect();
+    if lens.is_empty() {
+        return by_span;
+    }
+    let mid = lens.len() / 2;
+    let median = *lens.select_nth_unstable(mid).1;
+    let by_bars = match median {
+        m if m <= 3 * HOUR => Bucket::Hour,
+        m if m <= 12 * HOUR => Bucket::Shift8,
+        m if m <= 3 * DAY => Bucket::Day,
+        _ => return by_span,
+    };
+    by_bars.min(by_span)
 }
 
 /// 重ならない段のうち、いちばん上へ置く（段の終わりの時刻を ends に持つ）。段が上限なら、いちばん早く空く段に重ねる。
@@ -280,7 +300,8 @@ mod tests {
         assert!(cr2.bars[3].open && cr2.bars[3].to == parse("2026-10-03 00:00").unwrap(), "終了が空なら最新の時刻まで");
         assert_eq!((g.items, g.drawn, g.open, g.bad), (5, 5, 1, 1));
         assert_eq!(cr2.bars[0].label.as_deref(), Some("L1"));
-        assert_eq!(g.bucket, Bucket::auto(g.span.1 - g.span.0));
+        // 目盛りを選んでいなければ、期間の長さと棒の長さから決まる細かい方
+        assert!(g.bucket <= Bucket::auto(g.span.1 - g.span.0));
     }
 
     #[test]

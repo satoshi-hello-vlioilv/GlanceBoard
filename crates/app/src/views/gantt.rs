@@ -101,7 +101,9 @@ fn end_index(ticks: &[i64], fit: usize, end: Option<i64>) -> usize {
 /// 窓の終わりは end（None なら最新の側）。終わりを時刻で持つので、目盛りを替えても同じ辺りを見せ続ける。
 pub fn visible(g: &Gantt, chosen: bool, track_w: f32, end: Option<i64>) -> Window {
     let all = ticks(g.bucket, g.span);
-    let fit = (track_w / UNIT_MIN).floor().max(1.0) as usize;
+    // 時刻の目盛りは 1 つを広めに取る（1 時間ほどの棒に、ロット番号などの字が入る幅）
+    let unit_min = if g.bucket == Bucket::Hour { UNIT_MIN * 2.5 } else { UNIT_MIN };
+    let fit = (track_w / unit_min).floor().max(1.0) as usize;
     if !chosen || all.len() <= fit {
         return Window { span: g.span, cut: None };
     }
@@ -156,7 +158,9 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
     let label_w = label_width(&names).min(width * 0.3);
     // パネルの中の余白（左右 16px・枠 1px）と、名前と軸の間
     let track_w = (width - 34.0 - label_w - 10.0).max(80.0);
-    let Window { span, cut } = visible(g, p.bucket.is_some(), track_w, pan.end);
+    // 目盛りを選んだとき、または棒が短くて自動で細かい目盛りになったときは、入る分だけの窓（左右へ送る）
+    let windowed = p.bucket.is_some() || g.bucket < Bucket::auto(g.span.1 - g.span.0);
+    let Window { span, cut } = visible(g, windowed, track_w, pan.end);
     let len = (span.1 - span.0).max(1) as f64;
     let frac = |t: i64| ((t - span.0) as f64 / len).clamp(0.0, 1.0) as f32;
     let all_ticks = ticks(g.bucket, span);
@@ -490,9 +494,10 @@ mod tests {
         let hour = g(Bucket::Hour, 30);
         let w = visible(&hour, true, 700.0, None);
         let k = w.cut.clone().unwrap();
-        assert_eq!((k.fit, k.end, k.ticks.len()), (50, 720, 720));
+        // 時刻の目盛りは 1 つ 35px（14px × 2.5）: 700px に 20 時間
+        assert_eq!((k.fit, k.end, k.ticks.len()), (20, 720, 720));
         assert_eq!(w.span.1, hour.span.1, "終わりはそのまま");
-        assert_eq!(w.span.1 - w.span.0, 50 * HOUR);
+        assert_eq!(w.span.1 - w.span.0, 20 * HOUR);
         assert!(k.at_end() && !k.at_start());
         assert_eq!(visible(&hour, false, 700.0, None).cut, None, "自動の目盛りは切らない");
         // どの目盛りも、区切りは範囲の中で順に並ぶ
@@ -508,16 +513,16 @@ mod tests {
     fn paging_moves_by_most_of_a_window_and_stops_at_the_ends() {
         let hour = g(Bucket::Hour, 30);
         let k = visible(&hour, true, 700.0, None).cut.unwrap();
-        assert_eq!(k.page(), 37);
+        assert_eq!(k.page(), 15);
         // 前へ 2 回
         let back = k.moved(k.moved(None, -k.page()), -k.page());
         let w = visible(&hour, true, 700.0, back);
         let k2 = w.cut.clone().unwrap();
-        assert_eq!(k2.end, 720 - 74);
-        assert_eq!(w.span, (hour.span.0 + (720 - 74 - 50) * HOUR, hour.span.0 + (720 - 74) * HOUR));
+        assert_eq!(k2.end, 720 - 30);
+        assert_eq!(w.span, (hour.span.0 + (720 - 30 - 20) * HOUR, hour.span.0 + (720 - 30) * HOUR));
         // 前の窓と 1/4 は重なる（どこから続くかが分かる）
         let prev = visible(&hour, true, 700.0, k.moved(None, -k.page())).span;
-        assert!(prev.0 < w.span.1 && w.span.1 - prev.0 == 13 * HOUR);
+        assert!(prev.0 < w.span.1 && w.span.1 - prev.0 == 5 * HOUR);
         // 端: 古い側はそれ以上行かない。新しい側の端は None（最新の側 = 読み直して増えた分にもついていく）
         let far = k.moved(None, -10_000);
         assert!(visible(&hour, true, 700.0, far).cut.unwrap().at_start());

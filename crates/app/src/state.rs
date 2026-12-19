@@ -441,12 +441,17 @@ impl AppState {
     /// 1 画面に収める型で、見ているページを cap 段に収まるよう低くする（画面の大きさから決まる事なので、歴史には積まない。
     /// 元に戻すと前の形に戻り、また収める）。変えたら true。
     pub fn fit_to(&mut self, cap: u16, cx: &mut Context<Self>) -> bool {
-        let Some(mut b) = self.board.clone() else { return false };
+        let Some(before) = self.board.clone() else { return false };
+        let mut b = before.clone();
         let stats = self.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
         if b.scroll || !b.squeeze_page(b.page, cap, suggest::fit_floor(&stats)) {
             return false;
         }
+        let n = b.panels.iter().zip(&before.panels).filter(|(a, z)| a.at.map(|r| r.h) != z.at.map(|r| r.h)).count();
+        // 歴史に積む（直前に動かした・広げた事とまとまるので、戻すと詰める前の形に戻る）。黙って低くせず、知らせる
+        self.history.record(&before, &b, Instant::now());
         self.put_board(b, cx);
+        self.say(format!("1 画面に収まるよう、パネル {n} 枚を低くしました（「戻す」で元に戻ります）"), false, cx);
         true
     }
 
@@ -551,7 +556,7 @@ impl AppState {
         });
         self.editing = Some(id);
         self.reveal = Some(id);
-        self.say("パネルを足しました。右の欄で組み直せます".into(), false, cx);
+        self.say("パネルを足しました。右の欄で設定を変えられます".into(), false, cx);
     }
 
     /// 列を升の空いた所へ落とした（その列に合う見せ方のパネルを、落とした所に作る）。
@@ -866,6 +871,10 @@ impl AppState {
 
     pub fn set_editing(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
         self.editing = id;
+        // 組むパネルが画面の外なら、そこまで送る（組む欄だけ開いて、どのパネルか見えないのを防ぐ）
+        if id.is_some() {
+            self.reveal = id;
+        }
         cx.notify();
     }
 

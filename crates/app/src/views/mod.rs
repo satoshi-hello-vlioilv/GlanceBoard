@@ -420,7 +420,7 @@ impl MainView {
             )
             .child(
                 btn_primary("add", labeled(Ico::Plus, "パネルを足す", pal::PANE))
-                    .tooltip(tip("パネルを足して、右の欄で組む（Ctrl+N）"))
+                    .tooltip(tip("パネルを足して、右の欄で設定する（Ctrl+N）"))
                     .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx))),
             )
     }

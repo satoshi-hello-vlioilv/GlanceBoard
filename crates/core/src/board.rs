@@ -123,11 +123,11 @@ impl View {
     pub fn squeeze_floor(self) -> (u8, u16) {
         let (w, h) = self.min_size();
         let floor = match self {
-            View::Gantt => 11,
-            View::Combo => 8,
-            View::Scatter => 9,
-            View::Table => 7,
-            View::Column | View::Line | View::Cross => 6,
+            View::Gantt => 12,
+            View::Combo | View::Scatter => 9,
+            View::Table => 8,
+            View::Column | View::Line => 7,
+            View::Cross => 6,
             _ => h,
         };
         (w, h.max(floor))

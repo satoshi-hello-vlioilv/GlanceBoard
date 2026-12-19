@@ -775,7 +775,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 .px(u(18.))
                 .border_b_1()
                 .border_color(c(pal::LINE))
-                .child(div().flex_1().text_size(u(fs::LG)).font_weight(FontWeight::SEMIBOLD).child("パネルを組む"))
+                .child(div().flex_1().text_size(u(fs::LG)).font_weight(FontWeight::SEMIBOLD).child("パネルの設定"))
                 .child(
                     crate::widgets::btn_primary("done", "できた")
                         .tooltip(tip("閉じる（Esc）。変えた物はもうボードに入っています"))

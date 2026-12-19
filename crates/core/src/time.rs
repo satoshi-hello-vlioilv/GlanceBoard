@@ -60,7 +60,7 @@ pub fn parse(s: &str) -> Option<i64> {
 }
 
 /// 時の流れをまとめる単位。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Bucket {
     Hour,
