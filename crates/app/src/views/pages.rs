@@ -10,7 +10,7 @@ use super::panel::PanelDrag;
 use super::{MainView, PAD};
 use crate::state::state;
 use crate::theme::{c, fs, pal, u};
-use crate::widgets::{btn, btn_quiet, heading, seg, seg_btn, tip};
+use crate::widgets::{Ico, btn, btn_icon, btn_quiet, heading, labeled, seg, seg_btn, tip};
 use gb_core::board::Board;
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, FontWeight, Pixels, Point, div, px};
@@ -107,7 +107,7 @@ impl MainView {
             .border_color(c(pal::LINE))
             .children(tabs)
             .child(
-                btn_quiet("add-page", "＋ ページ")
+                btn_quiet("add-page", labeled(Ico::Plus, "ページ", pal::FAINT))
                     .text_size(u(fs::SM))
                     .mb(u(4.))
                     .ml(u(6.))
@@ -134,7 +134,7 @@ impl MainView {
         if page >= n {
             return None;
         }
-        let close = btn_quiet("page-x", "✕").tooltip(tip("閉じる（Esc）")).on_click(cx.listener(|me, _, _, cx| {
+        let close = btn_icon("page-x", Ico::Close).tooltip(tip("閉じる（Esc）")).on_click(cx.listener(|me, _, _, cx| {
             me.page_menu = None;
             cx.notify();
         }));
@@ -211,12 +211,12 @@ fn fit_switch(scroll: bool) -> impl IntoElement {
     seg()
         .mb(u(4.))
         .child(
-            seg_btn("fit", "▣ 1 画面に収める", !scroll)
+            seg_btn("fit", labeled(Ico::Fit, "1 画面に収める", if scroll { pal::SUB } else { pal::ACC }), !scroll)
                 .tooltip(tip("パネルの高さを画面に合わせ、ボード全体を 1 画面で見る（大きさは升の割合のまま）"))
                 .on_click(set(false)),
         )
         .child(
-            seg_btn("stack", "☰ 下へ積む", scroll)
+            seg_btn("stack", labeled(Ico::Stack, "下へ積む", if scroll { pal::ACC } else { pal::SUB }), scroll)
                 .tooltip(tip("パネルの高さを決めて、いくつでも下へ積む（はみ出した分は下へ送って見る）"))
                 .on_click(set(true)),
         )

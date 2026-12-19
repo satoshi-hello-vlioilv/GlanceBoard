@@ -220,6 +220,14 @@ impl Measure {
             (Some(c), a) => format!("{c} の{}", a.label()),
         }
     }
+
+    /// 人の言葉。yes_no: その列がはい/いいえか（はい/いいえの平均は「はい」の割合なので「良品の割合」と呼ぶ）。
+    pub fn label_with(&self, yes_no: &dyn Fn(&str) -> bool) -> String {
+        match (&self.column, self.agg) {
+            (Some(c), Agg::Mean) if yes_no(c) => format!("{c}の割合"),
+            _ => self.label(),
+        }
+    }
 }
 
 /// 数える途中の値。

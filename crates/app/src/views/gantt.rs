@@ -12,7 +12,7 @@ use super::cross::{faded, inks, legend};
 use super::panel::label_width;
 use crate::state::{Pan, state};
 use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::{btn, tip};
+use crate::widgets::{Ico, btn, icon, tip};
 use gb_core::board::{Board, Panel};
 use gb_core::gantt::{Bar, Gantt};
 use gb_core::time::{self, Bucket};
@@ -318,9 +318,16 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
 fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Stateful<Div> {
     let t = &k.ticks;
     let (first, last) = (t[k.end - k.fit], t[k.end - 1]);
-    let go = |key: &'static str, label: &'static str, off: bool, by: isize, hint: &'static str| {
+    let go = |key: &'static str, label: (Option<Ico>, &'static str, Option<Ico>), off: bool, by: isize, hint: &'static str| {
         let k = k.clone();
-        btn((key, id), label).h(u(24.)).text_size(u(fs::SM)).tooltip(tip(hint)).when(off, |d| d.opacity(0.4).cursor_default()).when(
+        let face = div()
+            .flex()
+            .items_center()
+            .gap(u(4.))
+            .children(label.0.map(|i| icon(i, 14.)))
+            .child(label.1)
+            .children(label.2.map(|i| icon(i, 14.)));
+        btn((key, id), face).h(u(24.)).text_size(u(fs::SM)).tooltip(tip(hint)).when(off, |d| d.opacity(0.4).cursor_default()).when(
             !off,
             |d| {
                 d.on_click(move |_, _, cx| {
@@ -337,8 +344,8 @@ fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Sta
         .flex()
         .items_center()
         .gap(u(6.))
-        .child(go("gprev", "◀ 前へ", k.at_start(), -page, "前（古い側）へ送る"))
-        .child(go("gnext", "次へ ▶", k.at_end(), page, "次（新しい側）へ送る"))
+        .child(go("gprev", (Some(Ico::Prev), "前へ", None), k.at_start(), -page, "前（古い側）へ送る"))
+        .child(go("gnext", (None, "次へ", Some(Ico::Next)), k.at_end(), page, "次（新しい側）へ送る"))
         .child(
             div()
                 .pl(u(4.))
@@ -363,7 +370,9 @@ fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Sta
                     time::span_words(g.span.1 - g.span.0)
                 )),
         )
-        .when(!k.at_end(), |d| d.child(go("glatest", "最新へ ⇥", false, t.len() as isize, "いちばん新しい所へ戻る")));
+        .when(!k.at_end(), |d| {
+            d.child(go("glatest", (None, "最新へ", Some(Ico::Latest)), false, t.len() as isize, "いちばん新しい所へ戻る"))
+        });
     // 全期間の帯
     let cells = t.len().min(STRIP_CELLS);
     let dense = density(g, t, cells);

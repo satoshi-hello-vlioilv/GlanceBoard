@@ -8,7 +8,7 @@
 use super::{MainView, floating, grouped, popover};
 use crate::state::{Data, state};
 use crate::theme::{c, fs, pal, u};
-use crate::widgets::{Tone, btn, btn_primary, btn_quiet, chip, heading, tip};
+use crate::widgets::{Ico, Tone, btn, btn_icon, btn_primary, btn_quiet, chip, heading, tip};
 use gb_core::board::{Board, SourceRef};
 use gb_core::combine::{self, KeyGuess, Link};
 use gb_core::load::{self, TableInfo};
@@ -221,7 +221,7 @@ impl MainView {
                 })))
             })
             .child(div().flex_1().text_size(u(fs::LG)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(btn_quiet("link-x", "✕").tooltip(tip("閉じる（Esc）")).on_click(cx.listener(|me, _, _, cx| me.close_linker(cx))));
+            .child(btn_icon("link-x", Ico::Close).tooltip(tip("閉じる（Esc）")).on_click(cx.listener(|me, _, _, cx| me.close_linker(cx))));
         let status = l.busy.clone().map(|t| div().px(u(14.)).py(u(10.)).text_size(u(fs::SM)).text_color(c(pal::SUB)).child(t));
         let error = l.error.clone().map(|e| div().px(u(14.)).py(u(8.)).text_size(u(fs::SM)).text_color(c(pal::BAD)).child(e));
         let body = match &l.picked {

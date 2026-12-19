@@ -376,4 +376,24 @@ mod tests {
         assert_eq!((bar.view, bar.group.as_deref()), (View::Combo, Some("不良区分")));
         assert_eq!(bar.title(), "不良区分ごとの件数と板厚mm の平均");
     }
+
+    /// 棒と線の入れ替え: 棒で数えていた物が線に、線の物が棒になる。累積比率の線は入れ替えない（棒にすると意味が変わる）。
+    /// はい/いいえの平均の線は「◯◯の割合」と呼ぶ。
+    #[test]
+    fn bars_and_the_first_line_can_trade_places() {
+        use crate::board::{Accum, Side};
+        let mut c = Panel::new(1, View::Combo, Measure::count());
+        c.layers = vec![Layer { side: Side::Right, ..Layer::new(Measure::of(Agg::Sum, "重量kg")) }];
+        assert!(c.swap_combo());
+        assert_eq!(
+            (c.measure.clone(), c.layers[0].measure.clone(), c.layers[0].side),
+            (Measure::of(Agg::Sum, "重量kg"), Measure::count(), Side::Auto)
+        );
+        c.layers[0].accum = Accum::Share;
+        assert!(!c.swap_combo(), "累積比率の線は棒にしない");
+        let mut ok = Panel::new(2, View::Combo, Measure::count());
+        ok.layers = vec![Layer::new(Measure::of(Agg::Mean, "良品"))];
+        assert_eq!(ok.title_with(&|c| c == "良品"), "件数と良品の割合の推移");
+        assert_eq!(ok.title(), "件数と良品 の平均の推移", "表を知らないときは数え方の言葉のまま");
+    }
 }

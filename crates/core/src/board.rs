@@ -200,7 +200,12 @@ impl Layer {
 
     /// 線の名前（凡例・見出し）。
     pub fn label(&self) -> String {
-        let m = self.measure.label();
+        self.label_with(&|_| false)
+    }
+
+    /// 線の名前。yes_no: その列がはい/いいえか（`Measure::label_with`）。
+    pub fn label_with(&self, yes_no: &dyn Fn(&str) -> bool) -> String {
+        let m = self.measure.label_with(yes_no);
         match self.accum {
             Accum::None => m,
             Accum::Running => format!("{m}の累計"),
@@ -333,12 +338,30 @@ impl Panel {
         }
     }
 
+    /// 複合グラフの棒と 1 本めの線を入れ替える（棒で数えていた物を線に、線で数えていた物を棒に）。
+    /// 線を積んでいる（累計・累積比率）ときは、棒にすると意味が変わるので入れ替えない（偽を返す）。
+    /// 積み上げ（色分け）は棒に残る。線の目盛りは自動に戻す（単位が変わるので、左右は改めて決める）。
+    pub fn swap_combo(&mut self) -> bool {
+        let Some(l) = self.layers.first_mut().filter(|l| l.accum == Accum::None) else { return false };
+        if self.view != View::Combo {
+            return false;
+        }
+        std::mem::swap(&mut self.measure, &mut l.measure);
+        l.side = Side::Auto;
+        true
+    }
+
     /// 見出し（決めていなければ、何を数えたかの言葉）。
     pub fn title(&self) -> String {
+        self.title_with(&|_| false)
+    }
+
+    /// 見出し。yes_no: その列がはい/いいえか（はい/いいえの平均を「◯◯の割合」と呼ぶ。表を知る画面から呼ぶ）。
+    pub fn title_with(&self, yes_no: &dyn Fn(&str) -> bool) -> String {
         if !self.title.trim().is_empty() {
             return self.title.clone();
         }
-        let m = self.measure.label();
+        let m = self.measure.label_with(yes_no);
         let by = self.split.as_deref().map(|s| format!("（{s}別）")).unwrap_or_default();
         match self.view {
             View::Kpi => m,
@@ -362,7 +385,7 @@ impl Panel {
                 None => "ガントチャート".into(),
             },
             View::Combo => {
-                let lines: Vec<String> = self.layers.iter().map(Layer::label).collect();
+                let lines: Vec<String> = self.layers.iter().map(|l| l.label_with(yes_no)).collect();
                 let and = if lines.is_empty() { String::new() } else { format!("と{}", lines.join("・")) };
                 match &self.group {
                     Some(g) => format!("{g}ごとの{m}{and}{by}"),

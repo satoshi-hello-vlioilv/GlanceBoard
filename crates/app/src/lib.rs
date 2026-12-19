@@ -9,7 +9,8 @@ pub mod widgets;
 #[cfg(test)]
 mod icon;
 
-pub use gpui_kit_assets::Assets;
+pub mod assets;
+pub use assets::Assets;
 
 use gpui::{App, Image, ImageFormat};
 use std::sync::Arc;
