@@ -49,7 +49,7 @@ impl MainView {
                 .items_baseline()
                 .gap(u(5.))
                 .child(div().when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(b.page_name(i)))
-                .child(div().text_size(u(fs::XS)).text_color(c(if on { pal::ACC } else { pal::FAINT })).child(count.to_string()));
+                .child(div().text_size(u(fs::XS)).text_color(c(if on { pal::ACC } else { pal::FAINT })).child(format!("{count} 枚")));
             seg_btn(("page", i as usize), label, on)
                 .when(on, |d| d.pr(u(2.)))
                 .tooltip(tip(if on {

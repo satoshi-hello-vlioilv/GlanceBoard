@@ -118,6 +118,11 @@ impl View {
         }
     }
 
+    /// 低くしても中身が欠けないか（描き縮めるだけの見せ方）。横棒・明細・スライサー・クロス集計・ガントは行が隠れる。
+    pub fn elastic(self) -> bool {
+        matches!(self, View::Column | View::Line | View::Combo | View::Scatter)
+    }
+
     /// 狭い札に書く短い名前（組む欄の見せ方の札は 4 つ並びで、長い名前は枠からはみ出す）。
     pub fn short(self) -> &'static str {
         match self {
@@ -549,6 +554,20 @@ impl Board {
         self.settle();
         self.close_gaps(page.min(self.page_count() - 1));
         true
+    }
+
+    /// そのページの段の数を cap 以下にする（1 画面に収める型で、段が細かくなりすぎるとき。layout::squeeze）。変えたら true。
+    pub fn squeeze_page(&mut self, page: u16, cap: u16) -> bool {
+        let idx = self.indices(page);
+        let mut rects: Vec<Rect> = idx.iter().map(|&i| self.rect(i)).collect();
+        let before = rects.clone();
+        let mins: Vec<(u8, u16)> = idx.iter().map(|&i| self.panels[i].view.min_size()).collect();
+        let elastic: Vec<bool> = idx.iter().map(|&i| self.panels[i].view.elastic()).collect();
+        layout::squeeze(&mut rects, &mins, &elastic, cap);
+        for (&i, r) in idx.iter().zip(&rects) {
+            self.panels[i].at = Some(*r);
+        }
+        rects != before
     }
 
     /// そのページの空き（下に物があるのに何も無い所）を、となりのパネルを伸ばして埋める。

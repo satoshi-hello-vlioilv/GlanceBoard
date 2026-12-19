@@ -122,12 +122,14 @@ pub struct Seen<'a> {
     pub pans: &'a HashMap<u64, Pan>,
     /// 答えが古い（数え直している）
     pub stale: bool,
+    /// 期間と絞り込みで残った行の数（0 なら、パネルごとに「データがありません」と言わず、訳と出口を出す）
+    pub rows: Option<usize>,
 }
 
 /// パネル 1 枚。
 /// `size` はパネルの外枠の幅と高さ（px）。引くときに、指について動く札をパネルと同じ大きさにする。
 pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool, size: (f32, f32)) -> AnyElement {
-    let Seen { stats, pans, stale } = *seen;
+    let Seen { stats, pans, stale, rows } = *seen;
     let order = p.split.as_deref().and_then(|c| stats.iter().find(|s| s.name == c)).map_or(&[][..], |s| s.top.as_slice());
     let id = p.id;
     let narrow = size.0 < NARROW_PX;
@@ -196,47 +198,38 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         }));
     // 見出しの帯のどこでも引ける（つかむ所が広いほど押しやすい）。帯の左上はパネルの左上（枠の 1px 内）なので、
     // つかんだ所はパネルの左上からの位置がそのまま分かる（v0.7.0 D1: 指とパネルがずれない）
-    let head = div()
-        .id(("head", id))
-        .flex()
-        .items_start()
-        .gap(u(4.))
-        .pl(u(16.))
-        .pr(u(8.))
-        .pt(u(10.))
-        .on_drag(drag, |d: &PanelDrag, at, _, cx| {
-            d.grab.set(Some(at + point(u(BORDER), u(BORDER))));
-            cx.new(|_| Ghost::Panel { title: d.title.clone(), size: d.size })
-        })
-        .child(grip)
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                // 組み直す印だけは淡くいつも出す（どこを押せば直せるか、初めてでも見つかる）。複製・削除は指を乗せたとき・
-                // 組んでいるときだけ（段階的に見せる。データより目立たせない）。組み直すは右の端に固定し、位置が動かない
-                .when(!narrow, |d| {
-                    d.child(
-                        btn_icon(("dup", id), Ico::Copy)
-                            .when(!editing, |d| d.opacity(0.).group_hover("panel", |s| s.opacity(1.)))
-                            .tooltip(tip("複製（同じパネルをすぐ下に作る）"))
-                            .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
-                    )
-                    .child(
-                        btn_icon(("remove", id), Ico::Close)
-                            .when(!editing, |d| d.opacity(0.).group_hover("panel", |s| s.opacity(1.)))
-                            .tooltip(tip("削除（すぐ下の知らせから元に戻せます）"))
-                            .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
-                    )
-                })
+    let head = div().id(("head", id)).flex().items_start().gap(u(4.)).pl(u(16.)).pr(u(8.)).pt(u(10.)).cursor_grab().child(grip).child(
+        div()
+            .flex()
+            .flex_none()
+            // 組み直す印だけは淡くいつも出す（どこを押せば直せるか、初めてでも見つかる）。複製・削除は指を乗せたとき・
+            // 組んでいるときだけ（段階的に見せる。データより目立たせない）。組み直すは右の端に固定し、位置が動かない
+            .when(!narrow, |d| {
+                d.child(
+                    btn_icon(("dup", id), Ico::Copy)
+                        .when(!editing, |d| d.opacity(0.).group_hover("panel", |s| s.opacity(1.)))
+                        .tooltip(tip("複製（同じパネルをすぐ下に作る）"))
+                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
+                )
                 .child(
-                    btn_icon(("edit", id), Ico::Edit)
-                        .when(!editing, |d| d.opacity(0.45).group_hover("panel", |s| s.opacity(1.)))
-                        .tooltip(tip("組み直す（見せ方・数え方・列）"))
-                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
-                ),
-        );
+                    btn_icon(("remove", id), Ico::Close)
+                        .when(!editing, |d| d.opacity(0.).group_hover("panel", |s| s.opacity(1.)))
+                        .tooltip(tip("削除（すぐ下の知らせから元に戻せます）"))
+                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
+                )
+            })
+            .child(
+                btn_icon(("edit", id), Ico::Edit)
+                    .when(!editing, |d| d.opacity(0.45).group_hover("panel", |s| s.opacity(1.)))
+                    .tooltip(tip("組み直す（見せ方・数え方・列）"))
+                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
+            ),
+    );
+    // 期間と絞り込みで 1 行も残らないとき: 推移に 0 の線を引いたり「この期間には」と訳を取り違えたりせず、
+    // 何で 0 になったかと、戻す出口を出す（数字のパネルは 0 件と言えば足りるのでそのまま）
+    let nothing = rows == Some(0) && p.view != View::Kpi && p.view != View::Slicer;
     let body: AnyElement = match out {
+        _ if nothing => no_rows(id, b).into_any_element(),
         None => charts::empty("数えています…").into_any_element(),
         Some(Out::Problem(why)) => problem(id, why).into_any_element(),
         Some(Out::Kpi(k)) => kpi(p, k, b, !narrow, body_h < KPI_TALL).into_any_element(),
@@ -264,8 +257,16 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, pans.get(&id).copied().unwrap_or_default()),
         Some(Out::Rows(r)) => table(id, r, body_h).into_any_element(),
     };
+    // パネルのどこを引いても動かせる（見出しだけだと、中身を引いても何も起きず、動かせると気づけない。3 回目の評価）。
+    // 押す物（棒・ボタン）は押せばそのまま効き、少し動かしたときだけ引くになる。右下の角は大きさ。
+    // 引いた所はパネルの左上からの位置（v0.7.0 D1: 指とパネルがずれない）
     div()
+        .id(("card", id))
         .group("panel")
+        .on_drag(drag, |d: &PanelDrag, at, _, cx| {
+            d.grab.set(Some(at));
+            cx.new(|_| Ghost::Panel { title: d.title.clone(), size: d.size })
+        })
         .flex()
         .flex_col()
         .size_full()
@@ -387,7 +388,8 @@ impl Render for Ghost {
         };
         match self {
             Ghost::None => div(),
-            Ghost::Label(t, at) => div().pl(at.x + gpui::px(18.)).pt(at.y + gpui::px(22.)).child(label(t.clone())),
+            // 指の右に、高さは指にそろえて出す（指の下の受け口の言葉を隠さず、窓の下の端でも切れない）
+            Ghost::Label(t, at) => div().pl(at.x + gpui::px(22.)).pt((at.y - gpui::px(18.)).max(gpui::px(0.))).child(label(t.clone())),
             Ghost::Panel { title, size } => div()
                 .w(u(size.0))
                 .h(u(size.1))
@@ -427,6 +429,32 @@ fn problem(id: u64, why: &str) -> impl IntoElement + use<> {
             crate::widgets::btn(("fix", id), "組み直す")
                 .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
         )
+}
+
+/// 押したときにすること（状態を変える口）。
+type Fix = fn(&mut crate::state::AppState, &mut gpui::Context<crate::state::AppState>);
+
+/// 期間と絞り込みで 1 行も残らないときの中身（訳と出口）。
+fn no_rows(id: u64, b: &Board) -> impl IntoElement + use<> {
+    let (why, act, fix): (String, &str, Fix) = if b.slicers.is_empty() {
+        (format!("{}には行がありません", b.period.label()), "全期間にする", |s, cx| s.set_period(Period::All, cx))
+    } else {
+        let what: Vec<String> = b.slicers.iter().map(|f| f.label()).collect();
+        (format!("絞り込み（{}）に合う行がありません", what.join("・")), "絞り込みを全部外す", |s, cx| {
+            s.clear_slicers(cx)
+        })
+    };
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap(u(8.))
+        .text_size(u(fs::SM))
+        .text_color(c(pal::SUB))
+        .child(div().text_center().child(why))
+        .child(crate::widgets::btn(("no-rows", id), act).on_click(move |_, _, cx| state(cx).update(cx, fix)))
 }
 
 /// tight: 中身が低い（比べの言葉を数字の横の 1 行へ。小さな推移は出さない）。

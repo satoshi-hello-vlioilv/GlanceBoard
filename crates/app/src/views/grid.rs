@@ -157,15 +157,29 @@ impl MainView {
     /// 段の高さ: 1 画面に収めるなら、落ち着いた形（引いている途中の形ではない）の段の数を、升の見えている高さに合わせる。
     /// 引いている間は変えない（指の下で升の大きさが変わると、狙った所がずれる）。
     /// 上の帯（「1 画面に収める／収まらず下へ続く」）より先に決める（後で決めると、帯が 1 回遅れて事実と食い違う）。
-    pub(super) fn update_fit(&mut self, b: &Board) {
+    pub(super) fn update_fit(&mut self, b: &Board, cx: &mut Context<Self>) {
         if self.live.is_some() || self.col_live.is_some() {
             return;
         }
         let settled: Vec<Rect> = b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == b.page).map(|(_, r)| r).collect();
         let avail = self.grid_h.get() - 2.0 * PAD;
-        let fit = (!b.scroll).then(|| layout::fit_row(avail, layout::depth(&settled))).flatten();
+        let depth = layout::depth(&settled);
+        let fit = (!b.scroll).then(|| layout::fit_row(avail, depth)).flatten();
         self.fit_failed = !b.scroll && fit.is_none() && avail > 0.0;
         self.row_px = fit.unwrap_or(ROW_PX);
+        // 収まらなければ、パネルを低くして収める（収める型なのに溢れるのを、使う人に任せない）。同じ形・同じ大きさでは 1 度だけ
+        if self.fit_failed {
+            let cap = (avail / layout::FIT_MIN).floor() as u16;
+            let key = (cap, depth, b.page, settled.len());
+            if self.squeezed != Some(key) {
+                self.squeezed = Some(key);
+                cx.defer(move |cx| {
+                    state(cx).update(cx, |s, cx| {
+                        s.fit_to(cap, cx);
+                    })
+                });
+            }
+        }
     }
 
     pub(super) fn grid(
@@ -233,7 +247,7 @@ impl MainView {
         let st = state(cx).read(cx);
         let stats = st.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
         let pans = st.pans.clone();
-        let seen = panel::Seen { stats: &stats, pans: &pans, stale };
+        let seen = panel::Seen { stats: &stats, pans: &pans, stale, rows: out.map(|o| o.rows) };
         let items = shown.into_iter().map(|(p, r)| {
             let r = &r;
             let w = (canvas_w * r.w as f32 / COLS as f32 - panel::GAP, r.h as f32 * row_px - panel::GAP);
@@ -307,12 +321,10 @@ impl MainView {
         let band = col.is_some().then(|| {
             div()
                 .id("new-band")
-                .absolute()
-                .left(u(PAD))
-                .right(u(PAD))
-                .bottom(u(8.))
+                .flex_none()
+                .mx(u(PAD))
+                .mb(u(10.))
                 .h(u(44.))
-                .occlude()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -344,19 +356,22 @@ impl MainView {
                     cx.notify();
                 }))
         });
+        // 受け口は升の下に場所を取って置く（升に重ねると、最後のパネルの下の端と引いている札が隠れる）
         div()
             .flex_1()
             .min_h_0()
             .w_full()
-            .relative()
-            .child(measure)
+            .flex()
+            .flex_col()
             .child(
-                div()
-                    .id("grid")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.grid_scroll)
-                    .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+                div().flex_1().min_h_0().w_full().relative().child(measure).child(
+                    div()
+                        .id("grid")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.grid_scroll)
+                        .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+                ),
             )
             .children(band)
     }
@@ -440,9 +455,9 @@ fn empty_page(b: &Board) -> impl IntoElement + use<> {
         .border_color(c(pal::LINE))
         .child(div().text_size(u(fs::LG)).text_color(c(pal::TXT)).child(format!("「{}」にはまだパネルがありません", b.page_name(b.page))))
         .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(if others {
-            "左の列を押すか、上の「＋ パネルを足す」で足せます。ほかのページのパネルは、見出しをページの札へ引くと移せます"
+            "左の列を右へ引くか、列を 2 度押すか、上の「＋ パネルを足す」で足せます。ほかのページのパネルは、ページの札へ引くと移せます"
         } else {
-            "左の列を押すか、上の「＋ パネルを足す」で足せます"
+            "左の列を右へ引くか、列を 2 度押すか、上の「＋ パネルを足す」で足せます"
         }))
         .child(btn("empty-add", "＋ パネルを足す").on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx))))
 }

@@ -214,6 +214,8 @@ pub struct MainView {
     grid_h: std::rc::Rc<std::cell::Cell<f32>>,
     /// 1 画面に収めようとして、収まらなかった（段が細かくなりすぎるので下へ積んでいる）
     fit_failed: bool,
+    /// 収まらないので低くした時の（段の上限・段の数・ページ・枚数）。同じ形で何度も低くしない
+    squeezed: Option<(u16, u16, u16, usize)>,
     /// 升の縦の送り（足したパネルまで送る）と、もう送って見せたパネル
     grid_scroll: gpui::ScrollHandle,
     revealed: Option<u64>,
@@ -305,6 +307,7 @@ impl MainView {
             row_px: gb_core::layout::ROW_PX,
             grid_h: Default::default(),
             fit_failed: false,
+            squeezed: None,
             grid_scroll: gpui::ScrollHandle::new(),
             revealed: None,
             side_open: true,
@@ -586,6 +589,16 @@ impl MainView {
                 .on_drag(grid::ColumnDrag { name: s.name.clone().into() }, |d: &grid::ColumnDrag, at, _, cx| {
                     cx.new(|_| panel::Ghost::Label(d.name.clone(), at))
                 })
+                // 2 度押すと、その列のパネルを足す（引くのが苦手でも作れる）
+                .on_click({
+                    let n = s.name.clone();
+                    move |e: &ClickEvent, _, cx| {
+                        if e.click_count() >= 2 {
+                            let n = n.clone();
+                            state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                        }
+                    }
+                })
                 .child(kind_mark(s.kind))
                 .child(
                     div()
@@ -789,7 +802,7 @@ impl MainView {
                                     .text_ellipsis()
                                     .text_size(u(fs::XS))
                                     .text_color(c(pal::FAINT))
-                                    .child(format!("{} 列 · {} 行", d.stats.len(), grouped(d.table.rows))),
+                                    .child(format!("{} 列", d.stats.len())),
                             ),
                     )
                     .child(
@@ -958,7 +971,7 @@ impl Render for MainView {
         let picker = self.picker_view(&d, &b, cx);
         let page_menu = self.page_menu_view(&b, cx);
         let linker = self.linker_view(&d, &b, cx);
-        self.update_fit(&b);
+        self.update_fit(&b, cx);
         let filterbar = self.filterbar(&b, out.as_deref(), cx);
         // 狭い窓（論理 1500px 未満）で組む欄を開いている間は、左の欄を畳む（升が 4 列のまま押し縮められ、中身が読めなくなる）
         if ed.is_none() {

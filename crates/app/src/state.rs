@@ -438,6 +438,17 @@ impl AppState {
         self.put_board(b, cx);
     }
 
+    /// 1 画面に収める型で、見ているページを cap 段に収まるよう低くする（画面の大きさから決まる事なので、歴史には積まない。
+    /// 元に戻すと前の形に戻り、また収める）。変えたら true。
+    pub fn fit_to(&mut self, cap: u16, cx: &mut Context<Self>) -> bool {
+        let Some(mut b) = self.board.clone() else { return false };
+        if b.scroll || !b.squeeze_page(b.page, cap) {
+            return false;
+        }
+        self.put_board(b, cx);
+        true
+    }
+
     /// ボードを置き換えて、覚えに書いて数え直す（歴史には積まない）。
     fn put_board(&mut self, b: Board, cx: &mut Context<Self>) {
         self.saved.put(b.clone());

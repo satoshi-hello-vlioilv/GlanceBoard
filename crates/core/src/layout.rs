@@ -41,7 +41,7 @@ impl Rect {
 
 /// 1 画面に収めるときの、段の高さの下限と上限（px）。下限より細かくなるなら収めず、下へ積む（字が読めない高さにしない）。
 pub const FIT_MIN: f32 = 26.0;
-pub const FIT_MAX: f32 = ROW_PX * 2.5;
+pub const FIT_MAX: f32 = ROW_PX * 3.5;
 
 /// 1 画面に収める段の高さ（px）。高さ height の所へ depth 段を入れる。下限より細かくなるなら None（下へ積む）。
 pub fn fit_row(height: f32, depth: u16) -> Option<f32> {
@@ -98,17 +98,28 @@ pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Ve
     v[i] = target;
     if (before.x, before.y) == (target.x, target.y) {
         make_room_beside(&mut v, mins, i, before);
+    } else {
+        swap_into(&mut v, i, before);
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
+    // 押された物は、そのまま入る上の空きへ移す（大きさは変えない。ほかの物の幅が変わると、動かした結果が読めない。3 回目の評価）
     lift_into_holes(&mut v, Some(i));
-    // それでも残る空きは、この操作で押された物だけを伸ばして埋める（動かしていない物の大きさは変えない）
-    // 伸ばすのは横だけ（縦に伸ばすと、中身の下が空いた大きなパネルになる。2 回目の評価 B4）
-    let moved: Vec<bool> = (0..v.len()).map(|j| j != i && v[j] != rects[j]).collect();
-    stretch_into_holes(&mut v, |j| moved[j], false);
     // 最後に全部を上へ寄せる（落とした後の整え〈Board::settle〉と同じ形にする。影＝結果）
     compact(&mut v, None);
     v
+}
+
+/// 動かした i が 1 つの物にだけ重なり、その物が i の元の所（左上）にそのまま入るなら、入れ替える。
+/// 数字のパネルどうしのように、同じ大きさの物を並べ替えるとき、押し下げて段を崩さない。
+fn swap_into(v: &mut [Rect], i: usize, before: Rect) {
+    let hit: Vec<usize> = (0..v.len()).filter(|&j| j != i && v[j].overlaps(&v[i])).collect();
+    let [j] = hit[..] else { return };
+    let spot = Rect { x: before.x.min(COLS - v[j].w), y: before.y, ..v[j] };
+    let free = !spot.overlaps(&v[i]) && !(0..v.len()).any(|k| k != i && k != j && v[k].overlaps(&spot));
+    if free {
+        v[j] = spot;
+    }
 }
 
 /// 空きを埋める（v0.10.0。置いた・外した・広げた後に、パネルの間に空きを残さない）。上げてから伸ばす。
@@ -173,6 +184,48 @@ pub fn stretch_into_holes(v: &mut [Rect], may: impl Fn(usize) -> bool, grow_down
             break;
         }
     }
+}
+
+/// 段の数を cap 以下にする（1 画面に収める型で、パネルが多くて段が細かくなりすぎるとき。v0.10.0）。
+/// 高さに余り（最小より高い分）のある物を、同じ段に並ぶ物ごと 1 段ずつ低くし、そのたびに上へ寄せる。
+/// 低くして段の数が減る組のうち、余りのいちばん大きい組から。どれを低くしても減らなければやめる（最小の大きさは守る）。
+/// 収まったら true。
+/// elastic: 低くしても中身が欠けない物（推移・散布図など、描き縮めるだけの物）。横棒・明細のように低くすると行が隠れる物より先に低くする。
+pub fn squeeze(v: &mut [Rect], mins: &[(u8, u16)], elastic: &[bool], cap: u16) -> bool {
+    let min_h = |j: usize| mins.get(j).map_or(1, |m| m.1).max(1);
+    for _ in 0..(v.len() * 64).max(1) {
+        let now = depth(v);
+        if now <= cap {
+            return true;
+        }
+        // 同じ段で始まり同じ高さの物は 1 組（並びの頭と底をそろえたまま低くする）
+        let mut groups: Vec<Vec<usize>> = vec![];
+        for j in 0..v.len() {
+            match groups.iter_mut().find(|g| v[g[0]].y == v[j].y && v[g[0]].h == v[j].h) {
+                Some(g) => g.push(j),
+                None => groups.push(vec![j]),
+            }
+        }
+        let best = groups
+            .iter()
+            .filter(|g| g.iter().all(|&j| v[j].h > min_h(j)))
+            .filter_map(|g| {
+                let mut w = v.to_vec();
+                for &j in g {
+                    w[j].h -= 1;
+                }
+                compact(&mut w, None);
+                let slack = g.iter().map(|&j| v[j].h - min_h(j)).min().unwrap_or(0);
+                let soft = g.iter().all(|&j| elastic.get(j).copied().unwrap_or(false));
+                (depth(&w) < now).then_some(((soft, slack), w))
+            })
+            .max_by_key(|(key, _)| *key);
+        match best {
+            Some((_, w)) => v.copy_from_slice(&w),
+            None => return false,
+        }
+    }
+    depth(v) <= cap
 }
 
 /// 大きさを変えた i 番目（前は before）に当たる、横に並んでいた物を、同じ段の空いた幅へ寄せる・縮める。
@@ -256,9 +309,9 @@ mod tests {
         assert_eq!(out[5], r(0, 0, 8, 9), "落とした所に置く");
         assert_eq!(out[2], v[2], "当たらない物は動かない");
         assert_eq!(out[3], v[3]);
-        // 当たった物は、下へ押すのでなく、収まる上の空き（落とした物の横）へ移り、残る隙間は押された物が伸びて埋める（v0.10.0）
+        // 当たった物は、下へ押すのでなく、収まる上の空き（落とした物の横）へ移る（v0.10.0）。大きさは変えない
         assert!(out[0].y < 9 && out[1].y < 9, "{out:?}");
-        assert!(out[0].w >= 6 && out[1].w >= 6, "{out:?}");
+        assert_eq!((out[0].w, out[0].h, out[1].w, out[1].h), (6, 5, 6, 5));
         let pushed_down = {
             let mut w = v.clone();
             w[5] = r(0, 0, 8, 9);
@@ -266,8 +319,48 @@ mod tests {
             w
         };
         assert!(holes(&out) < holes(&pushed_down), "{} / {}", holes(&out), holes(&pushed_down));
-        // 残るのは、動かしていない物の横（4 列 × 5 段）と、落とした物の下の 1 段だけ（動かしていない物は伸ばさない）
-        assert!(holes(&out) <= 4 * 5 + 8, "{out:?}");
+        assert!(holes(&out) <= 48, "{out:?}");
+    }
+
+    /// 1 画面に収める: 余りのある物から低くして、段の数を cap 以下にする。最小の大きさは守り、並びの頭はそろったまま。
+    #[test]
+    fn squeeze_fits_the_board_into_the_screen() {
+        // 数字 4 つ（最小 4 段）・推移と横棒（9 段）・全幅の推移（12 段）・明細（10 段）= 35 段
+        let mut v = vec![
+            r(0, 0, 6, 4),
+            r(6, 0, 6, 4),
+            r(12, 0, 6, 4),
+            r(18, 0, 6, 4),
+            r(0, 4, 16, 9),
+            r(16, 4, 8, 9),
+            r(0, 13, 24, 12),
+            r(0, 25, 24, 10),
+        ];
+        let mins = vec![(4, 4), (4, 4), (4, 4), (4, 4), (6, 5), (4, 5), (6, 5), (6, 4)];
+        // 推移（4・6 番）は低くしても欠けない。横棒（5 番）・明細（7 番）より先に低くする
+        let elastic = vec![false, false, false, false, true, false, true, false];
+        assert!(squeeze(&mut v, &mins, &elastic, 28));
+        assert!(depth(&v) <= 28, "{v:?}");
+        assert!(v.iter().zip(&mins).all(|(r, m)| r.h >= m.1), "{v:?}");
+        assert_eq!(v[4].h, v[5].h, "同じ段に並ぶ物は一緒に低くなる");
+        assert_eq!(holes(&v), 0, "{v:?}");
+        // 数字は最小なので変わらない。明細は推移が低くなり切るまで低くしない
+        assert!(v[..4].iter().all(|r| r.h == 4));
+        assert_eq!(v[7].h, 10, "{v:?}");
+        // 最小でも入らなければ、入る所まで低くして false
+        let mut w = v.clone();
+        assert!(!squeeze(&mut w, &mins, &elastic, 10));
+        assert_eq!(depth(&w), 4 + 5 + 5 + 4);
+    }
+
+    /// 同じ大きさの物の所へ落とすと、入れ替わる（数字のパネルの並べ替えで、段を崩さない）。
+    #[test]
+    fn dropping_onto_a_same_size_panel_swaps_them() {
+        let v = vec![r(0, 0, 6, 4), r(6, 0, 6, 4), r(12, 0, 6, 4), r(18, 0, 6, 4), r(0, 4, 24, 8)];
+        let out = arrange(&v, &[(4, 4); 5], 0, r(12, 0, 6, 4));
+        assert_eq!(out[0], r(12, 0, 6, 4));
+        assert_eq!(out[2], r(0, 0, 6, 4), "当たった物は元の所へ");
+        assert_eq!((out[1], out[3], out[4]), (v[1], v[3], v[4]), "ほかは動かない");
     }
 
     /// 下の物と入れ替えるには、その物より下まで引く（少し下げただけでは並びは変わらない）。
@@ -368,8 +461,8 @@ mod tests {
         let mins = vec![(4, 4); rects.len()];
         let out = arrange(&rects, &mins, 0, r(0, 0, 24, 6));
         assert_eq!(out[0], r(0, 0, 24, 6), "広げた物は動かない");
-        // 押し下げたままなら 3 つの上に大きな空き。上へ移し、6 幅が入らない隙間は押された物が伸びて埋める
-        assert_eq!(holes(&out), 0, "{out:?}");
+        // 押し下げたままなら 3 つの上に大きな空き。上へ移した後は、6 幅が入らない 4 列 × 6 段だけ（大きさは変えない）
+        assert!(holes(&out) <= 4 * 6, "{out:?}");
         for (k, a) in out.iter().enumerate() {
             for b in &out[k + 1..] {
                 assert!(!a.overlaps(b));

@@ -208,7 +208,9 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
                 .id(("glane", p.id * 1000 + i as u64))
                 .h(u(row_h(lane.levels)))
                 .flex()
-                .items_center()
+                // 名前は行の上にそろえる（行が高いと真ん中の名前が下の端で切れて読めない。行の頭の 1 段目と並ぶ）
+                .items_start()
+                .pt(u(4.))
                 .pr(u(6.))
                 .border_b_1()
                 .border_color(c(pal::LINE2))
