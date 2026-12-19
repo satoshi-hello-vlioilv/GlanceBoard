@@ -22,19 +22,33 @@ pub enum Slot {
     Value,
     /// 散布図の横
     X,
+    /// 横棒を、行 × 列の表（クロス集計）にする（2 つめの項目を列へ）
+    Across,
+    /// ガントチャートの開始・終了の日時
+    Start,
+    End,
+    /// ガントチャートの棒に書く字
+    Label,
+    /// 明細の列を足す
+    Columns,
 }
 
 impl Slot {
     /// 受け口の名前（パネルの形で呼び方が変わる）。
     pub fn caption(self, view: View) -> &'static str {
         match (self, view) {
-            (Slot::Group, View::Cross) => "行",
+            (Slot::Group, View::Cross | View::Gantt) => "行",
             (Slot::Group, _) => "項目",
             (Slot::Split, View::Cross) => "列",
             (Slot::Split, _) => "色分け",
             (Slot::Value, View::Scatter) => "縦",
             (Slot::Value, _) => "数える値",
             (Slot::X, _) => "横",
+            (Slot::Across, _) => "列（表にする）",
+            (Slot::Start, _) => "開始",
+            (Slot::End, _) => "終了",
+            (Slot::Label, _) => "棒の字",
+            (Slot::Columns, _) => "列",
         }
     }
 }
@@ -117,7 +131,20 @@ pub fn slots(p: &Panel, s: &ColumnStat) -> Vec<Slot> {
             v.extend(split_ok.then_some(Slot::Split));
         }
         View::Slicer => v.extend(group_ok.then_some(Slot::Group)),
-        View::Table => {}
+        View::Table => v.extend((!p.columns.contains(&s.name)).then_some(Slot::Columns)),
+        View::Gantt => {
+            let time = s.kind == Kind::Time;
+            v.extend((time && p.start.as_deref() != name).then_some(Slot::Start));
+            v.extend((time && p.end.as_deref() != name).then_some(Slot::End));
+            v.extend(group_ok.then_some(Slot::Group));
+            v.extend(split_ok.then_some(Slot::Split));
+            v.extend((!time && p.label.as_deref() != name).then_some(Slot::Label));
+        }
+    }
+    // 横棒へ 2 つめの項目: 色分けのほかに、行 × 列の表にもできる
+    if p.view == View::Bar && split_ok && p.group.is_some() {
+        let at = v.iter().position(|s| *s == Slot::Split).map_or(v.len(), |i| i + 1);
+        v.insert(at, Slot::Across);
     }
     v
 }
@@ -129,6 +156,7 @@ pub fn words(p: &Panel, slot: Slot, s: &ColumnStat) -> String {
         (Slot::Group, View::Kpi) => format!("{c}ごとの横棒にする"),
         (Slot::Group, View::Cross) => format!("行を {c} にする"),
         (Slot::Group, View::Slicer) => format!("{c}で絞る札にする"),
+        (Slot::Group, View::Gantt) => format!("{c}ごとの行に並べる"),
         (Slot::Group, _) => format!("{c}ごとに分ける"),
         (Slot::Split, View::Cross) => format!("列を {c} にする"),
         (Slot::Split, View::Scatter) => format!("点を {c} で色分けする"),
@@ -136,11 +164,16 @@ pub fn words(p: &Panel, slot: Slot, s: &ColumnStat) -> String {
         (Slot::Value, View::Scatter) => format!("縦を {c} にする"),
         (Slot::Value, _) => format!("{}を数える", measure_for(p, s).label()),
         (Slot::X, _) => format!("横を {c} にする"),
+        (Slot::Across, _) => format!("{} × {c} の表にする", p.group.as_deref().unwrap_or_default()),
+        (Slot::Start, _) => format!("開始を {c} にする"),
+        (Slot::End, _) => format!("終了を {c} にする"),
+        (Slot::Label, _) => format!("棒に {c} を書く"),
+        (Slot::Columns, _) => format!("明細に {c} の列を足す"),
     }
 }
 
-/// 受け口へ入れる。
-pub fn put(p: &mut Panel, slot: Slot, s: &ColumnStat) {
+/// 受け口へ入れる。shown は明細が今見せている列（列を足すとき、見せていた列を残す）。
+pub fn put(p: &mut Panel, slot: Slot, s: &ColumnStat, shown: &[String]) {
     let c = Some(s.name.clone());
     match slot {
         Slot::Group => {
@@ -152,6 +185,21 @@ pub fn put(p: &mut Panel, slot: Slot, s: &ColumnStat) {
         Slot::Split => p.split = c,
         Slot::Value => p.measure = measure_for(p, s),
         Slot::X => p.x = c,
+        Slot::Across => {
+            p.view = View::Cross;
+            p.split = c;
+        }
+        Slot::Start => p.start = c,
+        Slot::End => p.end = c,
+        Slot::Label => p.label = c,
+        Slot::Columns => {
+            if p.columns.is_empty() {
+                p.columns = shown.to_vec();
+            }
+            if !p.columns.contains(&s.name) {
+                p.columns.push(s.name.clone());
+            }
+        }
     }
 }
 
@@ -193,7 +241,7 @@ mod tests {
         let bar = for_column(1, &eq);
         // 同じ列は、項目にも色分けにも出さない
         assert_eq!(slots(&bar, &eq), vec![]);
-        assert_eq!(slots(&bar, &alloy), vec![Slot::Group, Slot::Split]);
+        assert_eq!(slots(&bar, &alloy), vec![Slot::Group, Slot::Split, Slot::Across]);
         assert_eq!(slots(&bar, &weight), vec![Slot::Value]);
         assert_eq!(slots(&bar, &when), vec![]);
         assert_eq!(slots(&bar, &lot), vec![Slot::Value]);
@@ -210,17 +258,49 @@ mod tests {
         let alloy = stat("合金", Kind::Text, true, false);
         let weight = stat("重量kg", Kind::Float, false, false);
         let mut kpi = for_column(1, &weight);
-        put(&mut kpi, Slot::Group, &alloy);
+        put(&mut kpi, Slot::Group, &alloy, &[]);
         assert_eq!((kpi.view, kpi.group.as_deref()), (View::Bar, Some("合金")));
         assert_eq!(kpi.measure, Measure::of(Agg::Sum, "重量kg"));
         let mut bar = for_column(2, &stat("設備", Kind::Text, true, false));
-        put(&mut bar, Slot::Split, &alloy);
-        put(&mut bar, Slot::Value, &weight);
+        put(&mut bar, Slot::Split, &alloy, &[]);
+        put(&mut bar, Slot::Value, &weight, &[]);
         assert_eq!((bar.group.as_deref(), bar.split.as_deref()), (Some("設備"), Some("合金")));
         assert_eq!(bar.measure, Measure::of(Agg::Sum, "重量kg"));
         // 平均で数えていたら、平均のまま列だけ替える
         bar.measure = Measure::of(Agg::Mean, "板厚mm");
-        put(&mut bar, Slot::Value, &weight);
+        put(&mut bar, Slot::Value, &weight, &[]);
         assert_eq!(bar.measure, Measure::of(Agg::Mean, "重量kg"));
+    }
+
+    /// 2 軸: 横棒へ 2 つめの項目を落とすと、行 × 列の表にもできる。明細へ落とすと列が足される（見せていた列は残る）。
+    #[test]
+    fn a_second_axis_and_table_columns_can_be_dropped_in() {
+        let (eq, alloy) = (stat("設備", Kind::Text, true, false), stat("合金", Kind::Text, true, false));
+        let mut bar = for_column(1, &eq);
+        assert_eq!(words(&bar, Slot::Across, &alloy), "設備 × 合金 の表にする");
+        put(&mut bar, Slot::Across, &alloy, &[]);
+        assert_eq!((bar.view, bar.group.as_deref(), bar.split.as_deref()), (View::Cross, Some("設備"), Some("合金")));
+        let mut table = Panel::new(2, View::Table, Measure::count());
+        let shown = vec!["ロット番号".to_string(), "設備".to_string()];
+        assert_eq!(slots(&table, &alloy), vec![Slot::Columns]);
+        put(&mut table, Slot::Columns, &alloy, &shown);
+        assert_eq!(table.columns, vec!["ロット番号", "設備", "合金"]);
+        assert_eq!(slots(&table, &alloy), vec![], "もう見せている列は出さない");
+    }
+
+    /// ガントチャート: 日時の列は開始・終了へ、項目は行・色分けへ、番号は棒の字へ。
+    #[test]
+    fn a_gantt_takes_times_lanes_and_labels() {
+        let when = stat("開始日時", Kind::Time, false, false);
+        let eq = stat("設備", Kind::Text, true, false);
+        let lot = stat("ロット番号", Kind::Text, false, true);
+        let mut g = Panel::new(1, View::Gantt, Measure::count());
+        assert_eq!(slots(&g, &when), vec![Slot::Start, Slot::End]);
+        assert_eq!(slots(&g, &eq), vec![Slot::Group, Slot::Split, Slot::Label]);
+        assert_eq!(slots(&g, &lot), vec![Slot::Label]);
+        put(&mut g, Slot::Start, &when, &[]);
+        assert_eq!(slots(&g, &when), vec![Slot::End], "もう開始に入れた列は開始に出さない");
+        assert_eq!(Slot::Group.caption(View::Gantt), "行");
+        assert_eq!(words(&g, Slot::Group, &eq), "設備ごとの行に並べる");
     }
 }

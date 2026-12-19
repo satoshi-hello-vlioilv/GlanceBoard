@@ -106,6 +106,38 @@ fn pick_column(
     }))
 }
 
+/// 日時の列。
+fn time_columns(d: &Data) -> Vec<(usize, &ColumnStat)> {
+    d.stats.iter().enumerate().filter(|(_, s)| s.kind == Kind::Time).collect()
+}
+
+/// 終了らしい名前か（開始と終了の組を先に選んでおく）。
+fn looks_like_end(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["終了", "終わり", "完了", "end", "finish", "to"].iter().any(|k| n.contains(k))
+}
+
+/// ガントチャートへ替えるときの、最初の列（開始・終了・行・棒の字）。使える列から選んでおく（空のパネルを見せない）。
+pub fn gantt_defaults(p: &mut Panel, d: &Data, time_column: Option<&str>) {
+    let times: Vec<&str> = time_columns(d).into_iter().map(|(_, s)| s.name.as_str()).collect();
+    let end =
+        p.end.clone().filter(|e| times.contains(&e.as_str())).or_else(|| times.iter().find(|n| looks_like_end(n)).map(|n| n.to_string()));
+    let start = p
+        .start
+        .clone()
+        .filter(|s| times.contains(&s.as_str()) && Some(s) != end.as_ref())
+        .or_else(|| time_column.filter(|t| Some(*t) != end.as_deref()).map(str::to_string))
+        .or_else(|| times.iter().find(|n| Some(**n) != end.as_deref()).map(|n| n.to_string()));
+    let end =
+        end.filter(|e| Some(e) != start.as_ref()).or_else(|| times.iter().find(|n| Some(**n) != start.as_deref()).map(|n| n.to_string()));
+    let cats: Vec<&ColumnStat> = category_columns(d).into_iter().map(|(_, s)| s).filter(|s| s.categorical).collect();
+    p.group = p.group.clone().filter(|g| cats.iter().any(|s| &s.name == g)).or_else(|| cats.first().map(|s| s.name.clone()));
+    p.label = p.label.clone().or_else(|| d.stats.iter().find(|s| s.identifier && s.kind != Kind::Time).map(|s| s.name.clone()));
+    p.split = p.split.clone().filter(|s| Some(s) != p.group.as_ref() && cats.iter().any(|c| &c.name == s));
+    (p.start, p.end) = (start, end);
+    p.top = p.top.max(10);
+}
+
 /// 散布図に使える数の列（番号らしい列は後ろ）。
 fn number_columns(d: &Data) -> Vec<(usize, &ColumnStat)> {
     let mut v: Vec<_> = d.stats.iter().enumerate().filter(|(_, s)| s.kind.is_numeric()).collect();
@@ -120,6 +152,50 @@ fn first_fit(d: &Data, agg: Agg) -> Option<String> {
     v.first().map(|s| s.name.clone())
 }
 
+/// ガントチャートの組み方: 開始・終了 → 行 → 目盛り → 棒の字（決める順。前の 3 つがあれば描ける）。
+fn gantt_section(p: &Panel, d: &Data, id: u64) -> Div {
+    let st = move |cx: &mut gpui::App, f: Box<dyn FnOnce(&mut Panel)>| state(cx).update(cx, |s, cx| s.update_panel(id, cx, f));
+    let note = |t: &str| div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(t.to_string());
+    let start = pick_column("gstart", time_columns(d), p.start.as_deref(), p.end.as_deref(), None, 0, |p, v| p.start = v, id);
+    let end = pick_column("gend", time_columns(d), p.end.as_deref(), p.start.as_deref(), None, 0, |p, v| p.end = v, id);
+    let swap = btn("g-swap", "⇄ 開始と終了を入れ替える")
+        .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| std::mem::swap(&mut p.start, &mut p.end))));
+    let lanes = pick_column("glane", category_columns(d), p.group.as_deref(), None, Some("なし（1 行）"), p.top, |p, v| p.group = v, id);
+    let tops = seg().children([10usize, 20, 30, 50].into_iter().map(|n| {
+        seg_btn(("gtop", n), format!("{n} 行"), p.top == n).on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.top = n)))
+    }));
+    let mut scales = seg().flex_wrap().child(
+        seg_btn("gscale-auto", "自動", p.bucket.is_none())
+            .tooltip(tip("見る範囲（期間）の長さに合わせて、目盛りが読みやすい単位を選ぶ"))
+            .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))),
+    );
+    for (i, k) in Bucket::ALL.into_iter().enumerate() {
+        scales = scales.child(
+            seg_btn(("gscale", i), k.scale_label(), p.bucket == Some(k))
+                .on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.bucket = Some(k)))),
+        );
+    }
+    let mut labels: Vec<(usize, &ColumnStat)> = d.stats.iter().enumerate().filter(|(_, s)| s.kind != Kind::Time).collect();
+    labels.sort_by_key(|(_, s)| !s.identifier);
+    let label = pick_column("glabel", labels, p.label.as_deref(), None, Some("なし"), 0, |p, v| p.label = v, id);
+    section("棒の開始と終了（日時の列）")
+        .child(note("1 行が 1 本の棒になります。棒の長さは開始から終了まで"))
+        .child(heading("開始"))
+        .child(start)
+        .child(div().pt(u(6.)).child(heading("終了")))
+        .child(end)
+        .child(div().flex().child(swap))
+        .child(note("終了が空の行は、まだ続いている物として最新の時刻まで描きます（右の端が開いた棒）"))
+        .child(div().pt(u(10.)).child(heading("行（棒を並べる項目）")))
+        .child(lanes)
+        .child(div().flex().items_center().gap(u(8.)).child(heading("行の数")).child(tops))
+        .child(note("同じ行で重なる棒は、段を分けて並べます"))
+        .child(div().pt(u(10.)).child(heading("目盛り")))
+        .child(scales)
+        .child(div().pt(u(10.)).child(heading("棒に書く字")))
+        .child(label)
+}
+
 /// 組む欄。
 pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> AnyElement {
     let id = p.id;
@@ -128,7 +204,8 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
     // 何で見せるか
     let views = div().grid().grid_cols(2).gap(u(6.)).children(View::ALL.into_iter().enumerate().map(|(i, v)| {
         let on = p.view == v;
-        let off = v.needs_time() && b.time_column.is_none();
+        let few_times = time_columns(d).len() < 2;
+        let off = (v.needs_time() && b.time_column.is_none()) || (v == View::Gantt && few_times);
         let tile = div()
             .id(("view", i))
             .flex()
@@ -148,13 +225,19 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             )
             .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(v.hint()));
         if off {
-            tile.opacity(0.5).tooltip(tip("日時の列が無い表なので、推移は描けません"))
+            tile.opacity(0.5).tooltip(tip(if v == View::Gantt {
+                "開始と終了の日時の列が 2 つある表で使えます（この表の日時の列は 2 つより少ない）"
+            } else {
+                "日時の列が無い表なので、推移は描けません"
+            }))
         } else {
             // クロス集計・散布図・スライサーへ替えるときは、使う列を先に選んでおく（空のパネルを見せない）
             let cats: Vec<String> = category_columns(d).into_iter().filter(|(_, s)| s.categorical).map(|(_, s)| s.name.clone()).collect();
             let nums: Vec<String> = number_columns(d).into_iter().map(|(_, s)| s.name.clone()).collect();
+            let mut gantt = p.clone();
+            gantt_defaults(&mut gantt, d, b.time_column.as_deref());
             tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).on_click(move |_, _, cx| {
-                let (cats, nums) = (cats.clone(), nums.clone());
+                let (cats, nums, gantt) = (cats.clone(), nums.clone(), gantt.clone());
                 st(
                     cx,
                     Box::new(move |p: &mut Panel| {
@@ -178,6 +261,10 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                             if v == View::Slicer {
                                 p.group = p.group.clone().filter(|g| cats.contains(g)).or_else(|| cats.first().cloned());
                                 p.split = None;
+                            }
+                            if v == View::Gantt {
+                                (p.start, p.end, p.group, p.label, p.split, p.top) =
+                                    (gantt.start, gantt.end, gantt.group, gantt.label, gantt.split, gantt.top);
                             }
                             p.view = v;
                             p.size = v.default_size();
@@ -213,7 +300,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
     }));
     let mut what = section("何を数えるか").child(aggs);
     // 散布図は行ごとの値、スライサーは件数なので、数え方は選ばせない
-    let counts = !matches!(p.view, View::Scatter | View::Slicer);
+    let counts = !matches!(p.view, View::Scatter | View::Slicer | View::Gantt);
     if p.measure.agg.needs_column() {
         let cols = wrap().children(d.stats.iter().enumerate().filter(|(_, s)| p.measure.agg.fits(s.kind)).map(|(i, s)| {
             let on = p.measure.column.as_deref() == Some(s.name.as_str());
@@ -338,9 +425,16 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child("値を押すと、ボード全体がその値で絞られます（いくつでも選べます）"),
         ));
     }
+    if p.view == View::Gantt {
+        split = Some(gantt_section(p, d, id));
+        colored = Some(colors(p.group.as_deref()));
+    }
     if p.view == View::Table {
-        let shown: Vec<String> =
-            if p.columns.is_empty() { d.table.columns.iter().take(8).map(|c| c.name.clone()).collect() } else { p.columns.clone() };
+        let shown: Vec<String> = if p.columns.is_empty() {
+            d.table.columns.iter().take(gb_core::eval::TABLE_COLUMNS).map(|c| c.name.clone()).collect()
+        } else {
+            p.columns.clone()
+        };
         let cols = wrap().children(d.stats.iter().enumerate().map(|(i, s)| {
             let on = shown.contains(&s.name);
             let (name, all) = (s.name.clone(), shown.clone());
@@ -382,7 +476,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             div()
                 .text_size(u(fs::XS))
                 .text_color(c(pal::SUB))
-                .child("動かす: パネルの上の ⠿ を引く · 大きさ: 右下の角を引く\nキーでも: 矢印で動かす · Shift+矢印で大きさ"),
+                .child("動かす: パネルの見出しを引く · 大きさ: 右下の角を引く\nキーでも: 矢印で動かす · Shift+矢印で大きさ"),
         )
         .child(
             div()

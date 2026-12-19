@@ -10,7 +10,7 @@ use super::panel::PanelDrag;
 use super::{MainView, PAD};
 use crate::state::state;
 use crate::theme::{c, fs, pal, u};
-use crate::widgets::{btn, btn_quiet, heading, tip};
+use crate::widgets::{btn, btn_quiet, heading, seg, seg_btn, tip};
 use gb_core::board::Board;
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, FontWeight, Pixels, Point, div, px};
@@ -36,7 +36,7 @@ impl MainView {
         cx.notify();
     }
 
-    /// 升の上のページの札。
+    /// 升の上のページの札。右の端に、1 画面に収める・下へ積むの切り替え。
     pub(super) fn page_tabs(&self, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let n = b.page_count();
         let moving = n > 1 && self.live.as_ref().is_some_and(|l| !l.resize());
@@ -115,13 +115,16 @@ impl MainView {
                     .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_page(cx))),
             )
             .child(div().flex_1())
-            .child(div().mb(u(10.)).text_size(u(fs::SM)).text_color(c(pal::FAINT)).child(if moving {
+            .child(div().mb(u(10.)).mr(u(12.)).text_size(u(fs::SM)).text_color(c(pal::FAINT)).child(if moving {
                 "札へ落とすと、そのページへ移ります"
+            } else if self.fit_failed {
+                "パネルが多いので、収まらない分は下へ続きます"
             } else if n > 1 {
                 "Ctrl+PageUp / PageDown でページを移る"
             } else {
                 ""
             }))
+            .child(fit_switch(b.scroll))
     }
 
     /// ページの窓（名前・並べ替え・外す）。
@@ -200,4 +203,21 @@ impl MainView {
             cx.notify();
         })
     }
+}
+
+/// 1 画面に収める（段の高さを画面に合わせる）か、下へ積む（段の高さを決めて、はみ出た分は下へ送る）か。
+fn fit_switch(scroll: bool) -> impl IntoElement {
+    let set = |v: bool| move |_: &ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| state(cx).update(cx, |s, cx| s.set_scroll(v, cx));
+    seg()
+        .mb(u(4.))
+        .child(
+            seg_btn("fit", "▣ 1 画面に収める", !scroll)
+                .tooltip(tip("パネルの高さを画面に合わせ、ボード全体を 1 画面で見る（大きさは升の割合のまま）"))
+                .on_click(set(false)),
+        )
+        .child(
+            seg_btn("stack", "☰ 下へ積む", scroll)
+                .tooltip(tip("パネルの高さを決めて、いくつでも下へ積む（はみ出した分は下へ送って見る）"))
+                .on_click(set(true)),
+        )
 }

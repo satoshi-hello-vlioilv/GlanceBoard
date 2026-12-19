@@ -67,12 +67,28 @@ pub enum Bucket {
     Shift8,
     Day,
     Week,
+    /// 半月（1〜15 日・16 日〜月末）
+    HalfMonth,
     Month,
+    /// 四半期（1〜3 月・4〜6 月・7〜9 月・10〜12 月）
+    Quarter,
+    /// 半期（1〜6 月・7〜12 月）
+    Half,
     Year,
 }
 
 impl Bucket {
-    pub const ALL: [Bucket; 6] = [Bucket::Hour, Bucket::Shift8, Bucket::Day, Bucket::Week, Bucket::Month, Bucket::Year];
+    pub const ALL: [Bucket; 9] = [
+        Bucket::Hour,
+        Bucket::Shift8,
+        Bucket::Day,
+        Bucket::Week,
+        Bucket::HalfMonth,
+        Bucket::Month,
+        Bucket::Quarter,
+        Bucket::Half,
+        Bucket::Year,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -80,8 +96,37 @@ impl Bucket {
             Bucket::Shift8 => "8時間ごと",
             Bucket::Day => "日ごと",
             Bucket::Week => "週ごと",
+            Bucket::HalfMonth => "半月ごと",
             Bucket::Month => "月ごと",
+            Bucket::Quarter => "四半期ごと",
+            Bucket::Half => "半期ごと",
             Bucket::Year => "年ごと",
+        }
+    }
+
+    /// 目盛りとしての短い名前（ガントチャートの目盛りの選び）。
+    pub fn scale_label(self) -> &'static str {
+        match self {
+            Bucket::Hour => "時刻",
+            Bucket::Shift8 => "8時間",
+            Bucket::Day => "日",
+            Bucket::Week => "週",
+            Bucket::HalfMonth => "半月",
+            Bucket::Month => "月",
+            Bucket::Quarter => "四半期",
+            Bucket::Half => "半期",
+            Bucket::Year => "年",
+        }
+    }
+
+    /// 月でまとめる単位の月の数（半月・日などは None）。
+    fn months(self) -> Option<u32> {
+        match self {
+            Bucket::Month => Some(1),
+            Bucket::Quarter => Some(3),
+            Bucket::Half => Some(6),
+            Bucket::Year => Some(12),
+            _ => None,
         }
     }
 
@@ -106,8 +151,13 @@ impl Bucket {
             Bucket::Shift8 => d.and_hms_opt(n.hour() / 8 * 8, 0, 0),
             Bucket::Day => d.and_hms_opt(0, 0, 0),
             Bucket::Week => (d - Duration::days(d.weekday().num_days_from_monday() as i64)).and_hms_opt(0, 0, 0),
-            Bucket::Month => NaiveDate::from_ymd_opt(d.year(), d.month(), 1).and_then(|x| x.and_hms_opt(0, 0, 0)),
-            Bucket::Year => NaiveDate::from_ymd_opt(d.year(), 1, 1).and_then(|x| x.and_hms_opt(0, 0, 0)),
+            Bucket::HalfMonth => {
+                NaiveDate::from_ymd_opt(d.year(), d.month(), if d.day() < 16 { 1 } else { 16 }).and_then(|x| x.and_hms_opt(0, 0, 0))
+            }
+            Bucket::Month | Bucket::Quarter | Bucket::Half | Bucket::Year => {
+                let k = self.months().unwrap_or(1);
+                NaiveDate::from_ymd_opt(d.year(), (d.month() - 1) / k * k + 1, 1).and_then(|x| x.and_hms_opt(0, 0, 0))
+            }
         };
         start.map(from_naive).unwrap_or(ms)
     }
@@ -121,14 +171,15 @@ impl Bucket {
             Bucket::Shift8 => start + 8 * HOUR,
             Bucket::Day => start + DAY,
             Bucket::Week => start + 7 * DAY,
-            Bucket::Month => {
-                let (y, m) = if d.month() == 12 { (d.year() + 1, 1) } else { (d.year(), d.month() + 1) };
-                NaiveDate::from_ymd_opt(y, m, 1).and_then(|x| x.and_hms_opt(0, 0, 0)).map(from_naive).unwrap_or(start + 31 * DAY)
+            Bucket::HalfMonth if d.day() < 16 => start + 15 * DAY,
+            Bucket::HalfMonth | Bucket::Month | Bucket::Quarter | Bucket::Half | Bucket::Year => {
+                let k = self.months().unwrap_or(1) as i32;
+                let m0 = d.year() * 12 + d.month() as i32 - 1 + k;
+                NaiveDate::from_ymd_opt(m0.div_euclid(12), m0.rem_euclid(12) as u32 + 1, 1)
+                    .and_then(|x| x.and_hms_opt(0, 0, 0))
+                    .map(from_naive)
+                    .unwrap_or(start + 31 * DAY * k as i64)
             }
-            Bucket::Year => NaiveDate::from_ymd_opt(d.year() + 1, 1, 1)
-                .and_then(|x| x.and_hms_opt(0, 0, 0))
-                .map(from_naive)
-                .unwrap_or(start + 366 * DAY),
         }
     }
 
@@ -139,7 +190,10 @@ impl Bucket {
             Bucket::Hour | Bucket::Shift8 => format!("{}/{} {}時", n.month(), n.day(), n.hour()),
             Bucket::Day => format!("{}/{}({})", n.month(), n.day(), weekday(n.date())),
             Bucket::Week => format!("{}/{}週", n.month(), n.day()),
+            Bucket::HalfMonth => format!("{}/{}{}", n.year(), n.month(), if n.day() < 16 { "前半" } else { "後半" }),
             Bucket::Month => format!("{}/{}", n.year(), n.month()),
+            Bucket::Quarter => format!("{}/{}〜{}月", n.year(), n.month(), n.month() + 2),
+            Bucket::Half => format!("{}/{}〜{}月", n.year(), n.month(), n.month() + 5),
             Bucket::Year => format!("{}年", n.year()),
         }
     }
@@ -224,6 +278,25 @@ mod tests {
         assert_eq!(Bucket::Year.floor(t), at("2026-01-01"));
         assert_eq!(Bucket::Month.next(at("2026-12-01")), at("2027-01-01"));
         assert_eq!(Bucket::Day.label_of(at("2026-10-07")), "10/7(水)");
+        // 半月・四半期・半期
+        assert_eq!(Bucket::HalfMonth.floor(t), at("2026-10-01"));
+        assert_eq!(Bucket::HalfMonth.floor(at("2026-10-20 09:00")), at("2026-10-16"));
+        assert_eq!(Bucket::HalfMonth.next(at("2026-10-01")), at("2026-10-16"));
+        assert_eq!(Bucket::HalfMonth.next(at("2026-12-16")), at("2027-01-01"));
+        assert_eq!(Bucket::Quarter.floor(t), at("2026-10-01"));
+        assert_eq!(Bucket::Quarter.floor(at("2026-05-20")), at("2026-04-01"));
+        assert_eq!(Bucket::Quarter.next(at("2026-10-01")), at("2027-01-01"));
+        assert_eq!(Bucket::Half.floor(at("2026-05-20")), at("2026-01-01"));
+        assert_eq!(Bucket::Half.next(at("2026-07-01")), at("2027-01-01"));
+        assert_eq!(Bucket::Year.next(at("2026-01-01")), at("2027-01-01"));
+        assert_eq!(Bucket::Quarter.label_of(at("2026-04-01")), "2026/4〜6月");
+        assert_eq!(Bucket::HalfMonth.label_of(at("2026-10-16")), "2026/10後半");
+        // どの単位も、切り下げた所から次へ進むと先へ進み、次の始まりは切り下げても変わらない
+        for b in Bucket::ALL {
+            let f = b.floor(t);
+            assert!(f <= t && b.next(f) > t, "{b:?}");
+            assert_eq!(b.floor(b.next(f)), b.next(f), "{b:?}");
+        }
     }
 
     #[test]

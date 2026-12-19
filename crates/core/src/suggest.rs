@@ -125,11 +125,30 @@ pub fn auto_board(source: &SourceRef, t: &Table, stats: &[ColumnStat]) -> Board 
         panels,
         pages: vec![],
         page: 0,
+        scroll: false,
     };
     b.settle();
     fit_bars(&mut b, stats);
+    // 1 画面に収める（段の高さを画面に合わせる）のが基本なので、横棒のほかは読める低さまで詰める。
+    // 明細は数行が見えれば足りる（続きは中で送る）
+    for p in b.panels.iter_mut() {
+        let h = match p.view {
+            View::Kpi => View::Kpi.min_size().1,
+            View::Column | View::Line | View::Table => FIT_CHART_ROWS,
+            _ => continue,
+        };
+        if let Some(r) = p.at.as_mut() {
+            r.h = h;
+        }
+    }
+    b.settle();
     b
 }
+
+/// 自動で組むボードの推移・明細の高さ（段）。
+const FIT_CHART_ROWS: u16 = 8;
+/// 自動で組むボードの段の数の目安（1728×1152 の画面で、升の見えている高さ ≈ 950px に 1 段 26px 以上で収まる）。
+pub const FIT_DEPTH: u16 = 36;
 
 /// 横棒のパネルを、棒の本数に合う高さにする（4 種類しかないのに大きな空きを残さない）。
 fn fit_bars(b: &mut Board, stats: &[ColumnStat]) {
@@ -208,6 +227,10 @@ mod tests {
         assert!(h("工程") < h("設備"), "工程 {} 段・設備 {} 段", h("工程"), h("設備"));
         // 開き直しても同じ名前
         assert_eq!(b.id, board(10).1.id);
+        // 1 画面に収める目安の段の数に入る（収めても字が読める高さ）
+        let depth = crate::layout::depth(&b.rects());
+        assert!(depth <= FIT_DEPTH, "段の数 {depth}");
+        assert!(crate::layout::fit_row(950.0, depth).is_some_and(|r| r >= 26.0));
     }
 
     #[test]
