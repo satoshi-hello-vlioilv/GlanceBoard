@@ -142,7 +142,30 @@ pub fn auto_board(source: &SourceRef, t: &Table, stats: &[ColumnStat]) -> Board 
         }
     }
     b.settle();
+    even_rows(&mut b);
     b
+}
+
+/// 横に並ぶパネル（同じ段で始まる物）の高さを、その中でいちばん高い物にそろえる。
+/// 高さがまちまちだと下に空きが残り、次の段のパネルの頭もそろわない（揃いが崩れると、まとまりが読めない。v0.9.0 V3）。
+fn even_rows(b: &mut Board) {
+    for _ in 0..8 {
+        let rects = b.rects();
+        let mut changed = false;
+        for (i, r) in rects.iter().enumerate() {
+            let top = rects.iter().filter(|o| o.y == r.y).map(|o| o.h).max().unwrap_or(r.h);
+            if top != r.h
+                && let Some(at) = b.panels[i].at.as_mut()
+            {
+                at.h = top;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+        b.settle();
+    }
 }
 
 /// 自動で組むボードの推移・明細の高さ（段）。
@@ -227,6 +250,8 @@ mod tests {
         assert!(h("工程") < h("設備"), "工程 {} 段・設備 {} 段", h("工程"), h("設備"));
         // 開き直しても同じ名前
         assert_eq!(b.id, board(10).1.id);
+        // 空きが無い（横に並ぶパネルの高さがそろい、次の段の頭もそろう）
+        assert_eq!(crate::layout::holes(&b.rects()), 0, "{:?}", b.rects());
         // 1 画面に収める目安の段の数に入る（収めても字が読める高さ）
         let depth = crate::layout::depth(&b.rects());
         assert!(depth <= FIT_DEPTH, "段の数 {depth}");

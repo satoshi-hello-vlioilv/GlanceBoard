@@ -10,7 +10,7 @@
 use super::{MainView, column_note, grouped};
 use crate::state::{Data, state};
 use crate::theme::{alpha, c, fs, mono_font, pal, u};
-use crate::widgets::{btn, btn_primary, btn_quiet, heading, kind_mark, tip};
+use crate::widgets::{Ico, btn, btn_icon, btn_primary, btn_quiet, heading, kind_mark, tip};
 use gb_core::board::Board;
 use gb_core::profile::ColumnStat;
 use gb_core::query::{Cond, Filter};
@@ -144,7 +144,7 @@ impl MainView {
     pub(super) fn picker_view(&self, d: &Data, b: &Board, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = self.picker.as_ref()?;
         let q = self.find.read(cx).value().to_lowercase();
-        let close = btn_quiet("picker-x", "✕").tooltip(tip("閉じる（Esc）")).on_click(cx.listener(|me, _, _, cx| {
+        let close = btn_icon("picker-x", Ico::Close).tooltip(tip("閉じる（Esc）")).on_click(cx.listener(|me, _, _, cx| {
             me.picker = None;
             cx.notify();
         }));

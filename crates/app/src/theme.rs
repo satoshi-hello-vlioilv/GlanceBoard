@@ -63,9 +63,36 @@ pub mod fs {
     pub const KPI: f32 = 30.0;
 }
 
-/// 角の丸み。
+/// 角の丸み（操作の物は小さく、面は大きく。同じ種類の物は同じ丸み）。
 pub const RADIUS: f32 = 6.0;
-pub const RADIUS_LG: f32 = 10.0;
+pub const RADIUS_LG: f32 = 12.0;
+
+/// 浮き（面の重なりの深さ。docs/DESIGN.md 14 章「見た目の決まり」）。
+/// 線で囲むより、ごく淡い影で地から浮かせるほうが、面のまとまり（共通の領域）が静かに分かる。深いほど手前。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lift {
+    /// 地の上の面（パネル・欄）
+    Card,
+    /// 指を乗せた面・組んでいる面
+    Raised,
+    /// 浮いて重なる物（窓・引いている札）
+    Float,
+}
+
+pub fn lift(l: Lift) -> Vec<gpui::BoxShadow> {
+    let ink = |a: f32| alpha(0x101828, a);
+    match l {
+        Lift::Card => vec![gpui::BoxShadow::new(px(0.), px(1.), ink(0.05)).blur_radius(px(2.))],
+        Lift::Raised => vec![
+            gpui::BoxShadow::new(px(0.), px(1.), ink(0.06)).blur_radius(px(2.)),
+            gpui::BoxShadow::new(px(0.), px(4.), ink(0.08)).blur_radius(px(12.)),
+        ],
+        Lift::Float => vec![
+            gpui::BoxShadow::new(px(0.), px(2.), ink(0.08)).blur_radius(px(4.)),
+            gpui::BoxShadow::new(px(0.), px(12.), ink(0.14)).blur_radius(px(28.)),
+        ],
+    }
+}
 
 /// 画面の字体（Windows は Yu Gothic UI。ほかの OS は `GB_UI_FONT` か Noto Sans CJK JP）。
 pub fn ui_font() -> SharedString {

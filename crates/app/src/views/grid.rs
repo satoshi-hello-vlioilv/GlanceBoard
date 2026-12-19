@@ -278,7 +278,8 @@ impl MainView {
         )
         .absolute()
         .size_full();
-        div().flex_1().min_w_0().h_full().relative().child(measure).child(
+        // 縦に並ぶ（上にページの札）ので、高さは残りの分（h_full だと札の分だけはみ出し、1 画面に収まらない。v0.9.0 V3）
+        div().flex_1().min_h_0().w_full().relative().child(measure).child(
             div()
                 .id("grid")
                 .size_full()
@@ -366,7 +367,7 @@ fn empty_page(b: &Board) -> impl IntoElement + use<> {
         .border_color(c(pal::LINE))
         .child(div().text_size(u(fs::LG)).text_color(c(pal::TXT)).child(format!("「{}」にはまだパネルがありません", b.page_name(b.page))))
         .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(if others {
-            "左の列を押すか、上の「＋ パネルを足す」で足せます。ほかのページのパネルは ⠿ を札へ引くと移せます"
+            "左の列を押すか、上の「＋ パネルを足す」で足せます。ほかのページのパネルは、見出しをページの札へ引くと移せます"
         } else {
             "左の列を押すか、上の「＋ パネルを足す」で足せます"
         }))

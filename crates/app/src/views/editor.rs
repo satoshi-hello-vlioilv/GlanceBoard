@@ -6,7 +6,7 @@
 use super::grid::ColumnDrag;
 use crate::state::{Data, state};
 use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::{Tone, btn, chip, heading, kind_mark, seg, seg_btn, tip};
+use crate::widgets::{Ico, Tone, btn, chip, heading, icon, kind_mark, labeled, seg, seg_btn, tip};
 use gb_core::board::{Accum, Board, LAYERS_MAX, Layer, Panel, Side, View};
 use gb_core::layout::{self, COLS, Rect};
 use gb_core::profile::ColumnStat;
@@ -262,7 +262,13 @@ fn layer_card(d: &Data, j: usize, l: &Layer, id: u64) -> Div {
                 .items_center()
                 .gap(u(8.))
                 .child(div().w(u(18.)).h(u(3.)).rounded(u(2.)).bg(c(ink)))
-                .child(div().flex_1().text_size(u(fs::MD)).font_weight(FontWeight::SEMIBOLD).child(l.label()))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(u(fs::MD))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(l.label_with(&|c| d.stat(c).is_some_and(|s| s.kind == Kind::Bool))),
+                )
                 .child(remove),
         )
         .child(aggs)
@@ -335,8 +341,17 @@ fn combo_section(p: &Panel, d: &Data, b: &Board, id: u64) -> Div {
             st(cx, Box::new(move |p: &mut Panel| p.layers.push(line)))
         })
     });
+    // 棒と線の入れ替え（数える物を棒と線のどちらで見せるかを、組み直さずに替える）
+    let can_swap = p.layers.first().is_some_and(|l| l.accum == Accum::None);
+    let swap = btn("cswap", labeled(Ico::Swap, "棒と 1 本めの線を入れ替える", pal::SUB))
+        .when(!can_swap, |b| b.opacity(0.45).tooltip(tip("累計・累積比率の線は、棒にすると意味が変わるので入れ替えません")))
+        .when(can_swap, |b| {
+            b.tooltip(tip("棒で数えている物を線に、1 本めの線の物を棒にする（積み上げは棒に残る）"))
+                .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| _ = p.swap_combo())))
+        });
     sec.child(div().pt(u(10.)).child(heading(format!("重ねる線（{LAYERS_MAX} 本まで）"))))
         .children(cards)
+        .when(!p.layers.is_empty(), |d| d.child(div().flex().child(swap)))
         .child(div().flex().child(add))
         .child(note("左の列を、このパネルへ引いても線を足せます。単位の違う線は右の目盛りで読みます"))
 }
@@ -404,8 +419,9 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
     let id = p.id;
     let st = move |cx: &mut gpui::App, f: Box<dyn FnOnce(&mut Panel)>| state(cx).update(cx, |s, cx| s.update_panel(id, cx, f));
 
-    // 何で見せるか
-    let views = div().grid().grid_cols(2).gap(u(6.)).children(View::ALL.into_iter().enumerate().map(|(i, v)| {
+    // 何で見せるか: 10 の見せ方を、何を見たいかの 3 つにまとめ、印と名前だけの小さな札にする（選ぶ物が多いほど迷う＝Hick の法則。
+    // 説明は選んでいる物だけ下に出し、ほかは指を乗せたときに。v0.9.0 V5）
+    let tile_of = |i: usize, v: View| {
         let on = p.view == v;
         let few_times = time_columns(d).len() < 2;
         let off = (v.needs_time() && b.time_column.is_none()) || (v == View::Gantt && few_times);
@@ -413,20 +429,24 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             .id(("view", i))
             .flex()
             .flex_col()
-            .gap(u(2.))
-            .p(u(10.))
+            .items_center()
+            .justify_center()
+            .gap(u(4.))
+            .h(u(58.))
+            .px(u(4.))
             .rounded(u(8.))
             .border_1()
             .border_color(if on { c(pal::ACC) } else { c(pal::LINE) })
             .bg(if on { c(pal::ACC_SOFT) } else { c(pal::PANE) })
+            .child(icon(Ico::of_view(v), 20.).text_color(c(if on { pal::ACC } else { pal::SUB })))
             .child(
                 div()
-                    .text_size(u(fs::MD))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(u(fs::XS))
+                    .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .text_color(if on { c(pal::ACC) } else { c(pal::TXT) })
+                    .whitespace_nowrap()
                     .child(v.label()),
-            )
-            .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(v.hint()));
+            );
         if off {
             tile.opacity(0.5).tooltip(tip(if v == View::Gantt {
                 "開始と終了の日時の列が 2 つある表で使えます（この表の日時の列は 2 つより少ない）"
@@ -441,7 +461,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             gantt_defaults(&mut gantt, d, b.time_column.as_deref());
             let mut combo = p.clone();
             combo_defaults(&mut combo, d, b.time_column.as_deref());
-            tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).on_click(move |_, _, cx| {
+            tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).tooltip(tip(v.hint())).on_click(move |_, _, cx| {
                 let (cats, nums, gantt, combo) = (cats.clone(), nums.clone(), gantt.clone(), combo.clone());
                 st(
                     cx,
@@ -484,7 +504,30 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 )
             })
         }
-    }));
+    };
+    let groups: [(&str, &[View]); 3] = [
+        ("数と比べ", &[View::Kpi, View::Bar, View::Cross]),
+        ("時の流れ", &[View::Column, View::Line, View::Combo, View::Gantt]),
+        ("関係・一覧・絞る", &[View::Scatter, View::Table, View::Slicer]),
+    ];
+    let views = div()
+        .flex()
+        .flex_col()
+        .gap(u(8.))
+        .children(groups.into_iter().map(|(name, vs)| {
+            div().flex().flex_col().gap(u(4.)).child(div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(name)).child(
+                div()
+                    .grid()
+                    .grid_cols(4)
+                    .gap(u(6.))
+                    .children(vs.iter().map(|&v| tile_of(View::ALL.iter().position(|x| *x == v).unwrap_or(0), v))),
+            )
+        }))
+        .child(div().px(u(10.)).py(u(8.)).rounded(u(8.)).bg(c(pal::SURFACE)).text_size(u(fs::SM)).text_color(c(pal::SUB)).child(format!(
+            "{}: {}",
+            p.view.label(),
+            p.view.hint()
+        )));
 
     // 何を数えるか
     let aggs = seg().children(Agg::ALL.into_iter().enumerate().map(|(i, a)| {

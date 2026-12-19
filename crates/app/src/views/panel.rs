@@ -9,8 +9,8 @@
 use super::charts::{self, Line, Points, value_text};
 use super::cross;
 use crate::state::{Pan, state};
-use crate::theme::{alpha, c, fs, mono_font, pal, u};
-use crate::widgets::{btn_quiet, tip};
+use crate::theme::{Lift, RADIUS_LG, alpha, c, fs, lift, mono_font, pal, u};
+use crate::widgets::{Ico, btn_icon, icon, tip};
 use gb_core::board::{Board, Panel, Period, View};
 use gb_core::eval::{Kpi, Out, Rows};
 use gb_core::profile::ColumnStat;
@@ -37,7 +37,7 @@ pub(super) fn unit(p: &Panel) -> &'static str {
 }
 
 /// パネルの控えの言葉（何で数えたか）。見えている物と合う言葉にする（数えた答えがあれば、それに合わせる）。
-fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
+fn subtitle(p: &Panel, b: &Board, out: Option<&Out>, yes_no: &dyn Fn(&str) -> bool) -> String {
     // 見えている項目の数（「ほか」にまとめた物は数えない）・残した数・区切り・途中の時刻
     let (shown, rest, bucket, through) = match out {
         Some(Out::Series { series: s, .. }) => (s.keys.len(), s.rest.map_or(0, |r| r.0), s.bucket, s.through),
@@ -104,7 +104,7 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
         parts.push(p.filters.iter().map(|f| f.label()).collect::<Vec<_>>().join("・"));
     }
     if !p.title.trim().is_empty() && !matches!(p.view, View::Table | View::Gantt) {
-        parts.push(p.measure.label());
+        parts.push(p.measure.label_with(yes_no));
     }
     parts.join(" · ")
 }
@@ -138,15 +138,29 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
     let body_pad = if short { 12.0 } else { 18.0 };
     // 中身の高さ（見出しの帯と余白を除く）。1 画面に収めて低くなったとき、中身を合わせる
     let body_h = size.1 - head_h - body_pad - 2.0 * BORDER;
-    let drag = PanelDrag::new(id, false, p.title().into(), size);
+    // はい/いいえの平均は「◯◯の割合」と呼ぶ（値も % で出す。v0.8.0 で残した名前の食い違い）
+    let yes_no = |c: &str| stats.iter().any(|s| s.name == c && s.kind == Kind::Bool);
+    let title = p.title_with(&yes_no);
+    let drag = PanelDrag::new(id, false, title.clone().into(), size);
     let grip = div()
         .id(("grip", id))
+        .relative()
         .flex()
         .flex_1()
         .min_w_0()
         .gap(u(6.))
         .cursor_grab()
-        .child(div().pt(u(1.)).text_size(u(fs::MD)).text_color(c(pal::REST)).group_hover("panel", |s| s.text_color(c(pal::SUB))).child("⠿"))
+        // つかむ印は指を乗せたときだけ、見出しの左の余白に重ねて出す（いつも出すと 10 枚で 10 個の飾りになり、
+        // 場所を取ると見出しが中身より右へずれて左の端がそろわない。帯のどこでもつかめる）
+        .child(
+            div()
+                .absolute()
+                .left(u(-15.))
+                .top(u(GRIP_TOP))
+                .opacity(0.)
+                .group_hover("panel", |s| s.opacity(1.))
+                .child(icon(Ico::Grip, 13.).text_color(c(pal::FAINT))),
+        )
         .child(
             div()
                 .flex()
@@ -161,7 +175,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(p.title()),
+                        .child(title),
                 )
                 .when(!short, |d| {
                     d.child(
@@ -171,12 +185,12 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(subtitle(p, b, out)),
+                            .child(subtitle(p, b, out, &yes_no)),
                     )
                 }),
         )
         .tooltip(tip(if short {
-            format!("{}\n引いて動かす（矢印キーでも動かせます）", subtitle(p, b, out))
+            format!("{}\n引いて動かす（矢印キーでも動かせます）", subtitle(p, b, out, &yes_no))
         } else {
             "引いて動かす（矢印キーでも動かせます）".to_string()
         }));
@@ -187,7 +201,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         .flex()
         .items_start()
         .gap(u(4.))
-        .pl(u(10.))
+        .pl(u(16.))
         .pr(u(8.))
         .pt(u(10.))
         .on_drag(drag, |d: &PanelDrag, at, _, cx| {
@@ -199,19 +213,21 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             div()
                 .flex()
                 .flex_none()
+                // 操作の印は指を乗せたとき・組んでいるときだけ（段階的に見せる。データより目立たせない）
+                .when(!editing, |d| d.opacity(0.).group_hover("panel", |s| s.opacity(1.)))
                 .child(
-                    btn_quiet(("edit", id), "✎")
+                    btn_icon(("edit", id), Ico::Edit)
                         .tooltip(tip("組み直す（見せ方・数え方・列）"))
                         .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
                 )
                 .when(!narrow, |d| {
                     d.child(
-                        btn_quiet(("dup", id), "⧉")
+                        btn_icon(("dup", id), Ico::Copy)
                             .tooltip(tip("写す（同じパネルをすぐ下に作る）"))
                             .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
                     )
                     .child(
-                        btn_quiet(("remove", id), "✕")
+                        btn_icon(("remove", id), Ico::Close)
                             .tooltip(tip("外す（すぐ下の知らせから元に戻せます）"))
                             .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
                     )
@@ -251,10 +267,11 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         .flex_col()
         .size_full()
         .bg(c(pal::PANE))
-        .rounded(u(10.))
+        .rounded(u(RADIUS_LG))
         .border_1()
-        .border_color(if editing { c(pal::ACC) } else { c(pal::LINE) })
-        .when(editing, |d| d.shadow_sm())
+        .border_color(if editing { c(pal::ACC) } else { c(pal::LINE2) })
+        .shadow(lift(if editing { Lift::Raised } else { Lift::Card }))
+        .hover(|s| s.border_color(c(pal::LINE)))
         .overflow_hidden()
         .opacity(if stale { 0.7 } else { 1. })
         .relative()
@@ -281,7 +298,8 @@ fn resize_corner(id: u64) -> impl IntoElement + use<> {
         .text_size(u(fs::SM))
         .line_height(relative(1.))
         .text_color(c(pal::REST))
-        .group_hover("panel", |s| s.text_color(c(pal::SUB)))
+        .opacity(0.)
+        .group_hover("panel", |s| s.opacity(1.))
         .hover(|s| s.text_color(c(pal::ACC)))
         .child("◢")
         .tooltip(tip("引いて大きさを変える（Shift+矢印キーでも）"))
@@ -292,6 +310,9 @@ fn resize_corner(id: u64) -> impl IntoElement + use<> {
             cx.new(|_| Ghost::None)
         })
 }
+
+/// つかむ印の上の位置（見出しの字の中ほど）。
+const GRIP_TOP: f32 = 3.0;
 
 /// 見出しの帯の高さ（px。見出し・小見出しの 2 行と上の余白）。
 const HEAD_H: f32 = 50.0;
@@ -414,14 +435,16 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, with_spark: bool, tight: bool) -> impl Int
             } else {
                 gb_core::fmt::percent_change(now, prev).map(|t| t.trim_start_matches(['+', '-', '−']).to_string())
             };
-            change.map(|ch| format!("{arrow} {ch}　{words}（{}）", value_text(Some(prev), k.ratio)))
+            // 増減（▲ 6.4%）と比べの元（前の 30 日 1,384）を分けて持つ。比べの元が … で切れると、何と比べたかが消える（v0.9.0 V4）
+            change.map(|ch| (format!("{arrow} {ch}"), format!("{} {}", words.trim_end_matches("より"), value_text(Some(prev), k.ratio))))
         }
-        (_, None, Some(words)) => Some(format!("{words}の比べはありません")),
+        (_, None, Some(words)) => Some((String::new(), format!("{words}の比べはありません"))),
         _ => None,
     };
     let exact = k.value.filter(|v| v.abs() >= 10_000.0 && !k.ratio).map(gb_core::fmt::number);
     // 比べの言葉は幅いっぱいの 1 行に置く（小さな推移は数字の横）。比べの元（前の期間とその値）が … で切れないように
-    let delta_tip = delta.clone().map(|d| {
+    let delta_tip = delta.clone().map(|(ch, from)| {
+        let d = format!("{ch}　{from}");
         if k.spark_partial && k.prev.is_some() {
             format!("{d}\n最新の日はまだ途中なので、前の期間も同じ時点までで比べています")
         } else {
@@ -462,34 +485,29 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, with_spark: bool, tight: bool) -> impl Int
                         .when_some(exact, |d, e| d.tooltip(tip(format!("{e}{}", unit(p))))),
                 )
                 .when(with_spark, |d| d.child(div().w(u(96.)).h(u(30.)).flex_none().child(charts::spark(k.spark.clone(), k.spark_partial))))
-                .when(tight, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(0.55))
-                            .text_size(u(fs::XS))
-                            .text_color(c(pal::SUB))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(delta.clone().unwrap_or_default()),
-                    )
-                }),
+                // 低いパネル: 増減と比べの元を 2 行で数字の右に（1 行に詰めると比べの元が切れる）
+                .when(tight, |d| d.children(delta.clone().map(|(ch, from)| delta_block(ch, from, true)))),
         )
         .when(!tight, |d| {
             d.child(
                 div()
                     .id(("delta", p.id))
                     .mt_auto()
-                    .text_size(u(fs::XS))
-                    .text_color(c(pal::SUB))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(delta.unwrap_or_default())
+                    .children(delta.map(|(ch, from)| delta_block(ch, from, false)))
                     .when_some(delta_tip, |d, t| d.tooltip(tip(t))),
             )
         })
+}
+
+/// 増減（濃く）と比べの元（控え）。stacked なら 2 行で右寄せ。増減は良し悪しを色で言わない（theme の決め）。
+fn delta_block(change: String, from: String, stacked: bool) -> gpui::Div {
+    let ch = div().text_size(u(fs::SM)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal::TXT)).whitespace_nowrap().child(change);
+    let from = div().text_size(u(fs::XS)).text_color(c(pal::SUB)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(from);
+    if stacked {
+        div().flex().flex_col().flex_none().items_end().gap(u(1.)).child(ch).child(from)
+    } else {
+        div().flex().items_baseline().gap(u(8.)).min_w_0().child(ch).child(from)
+    }
 }
 
 /// 項目の名前の欄の幅の上限（これより長い名前は … で切り、指を乗せれば全部出る）。
@@ -580,7 +598,7 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32) -> AnyElemen
         list = list.child(
             row(format!("ほか {n} 件"), v, false, true)
                 .id(("rest", p.id))
-                .tooltip(tip("多い順に入らなかった項目の合計（本数は ✎ から変えられます）")),
+                .tooltip(tip("多い順に入らなかった項目の合計（本数は組む欄から変えられます）")),
         );
     }
     let total = s.keys.len() + usize::from(s.rest.is_some());
@@ -686,7 +704,7 @@ mod tests {
 
     fn sub_of(b: &Board, o: &gb_core::eval::BoardOut, pick: impl Fn(&Panel) -> bool) -> String {
         let p = b.panels.iter().find(|p| pick(p)).unwrap();
-        subtitle(p, b, o.panels.iter().find(|(id, _)| *id == p.id).map(|(_, o)| o))
+        subtitle(p, b, o.panels.iter().find(|(id, _)| *id == p.id).map(|(_, o)| o), &|_| false)
     }
 
     /// 控えの言葉は、見えている物と合う（8 種類しかないのに「10 件」と書かない）。

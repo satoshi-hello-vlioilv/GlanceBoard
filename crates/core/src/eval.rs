@@ -294,7 +294,8 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], cx: &Ctx) -> Out {
                         let values = accumulate(query::along(t, &rows, x, &cross.rows, &l.measure)?, l)?;
                         let pct = l.accum == Accum::Share || is_ratio(t, &l.measure);
                         let right = right_side(l, &values, pct, &p.measure, ratio, bar_top);
-                        Ok(ComboLine { name: l.label(), values, ratio: pct, right })
+                        let yes_no = |c: &str| t.col(c).is_some_and(|c| c.kind() == Kind::Bool);
+                        Ok(ComboLine { name: l.label_with(&yes_no), values, ratio: pct, right })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 Out::Combo(Combo {

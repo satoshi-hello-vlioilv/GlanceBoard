@@ -170,3 +170,112 @@ pub fn kind_mark(k: gb_core::table::Kind) -> Div {
         .font_weight(FontWeight::BOLD)
         .child(t)
 }
+
+/// 線の印（Lucide。`crate::assets`）。操作の印は字の記号ではなくこれにそろえる（字体で形が変わらない・四角に化けない）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ico {
+    Edit,
+    Copy,
+    Close,
+    Grip,
+    Filter,
+    Plus,
+    Undo,
+    Redo,
+    Reload,
+    Open,
+    Link,
+    Fit,
+    Stack,
+    Swap,
+    Prev,
+    Next,
+    Latest,
+    // 見せ方
+    Number,
+    Bar,
+    Column,
+    Line,
+    Combo,
+    Cross,
+    Scatter,
+    Gantt,
+    Slicer,
+    Table,
+}
+
+impl Ico {
+    pub fn path(self) -> &'static str {
+        match self {
+            Ico::Edit => "gb/square-pen.svg",
+            Ico::Copy => "gb/copy.svg",
+            Ico::Close => "gb/x.svg",
+            Ico::Grip => "gb/grip-vertical.svg",
+            Ico::Filter => "gb/funnel.svg",
+            Ico::Plus => "gb/plus.svg",
+            Ico::Undo => "gb/undo-2.svg",
+            Ico::Redo => "gb/redo-2.svg",
+            Ico::Reload => "gb/refresh-cw.svg",
+            Ico::Open => "gb/folder-open.svg",
+            Ico::Link => "gb/link.svg",
+            Ico::Fit => "gb/scaling.svg",
+            Ico::Stack => "gb/rows-3.svg",
+            Ico::Swap => "gb/arrow-up-down.svg",
+            Ico::Prev => "gb/chevron-left.svg",
+            Ico::Next => "gb/chevron-right.svg",
+            Ico::Latest => "gb/chevrons-right.svg",
+            Ico::Number => "gb/hash.svg",
+            Ico::Bar => "gb/chart-bar.svg",
+            Ico::Column => "gb/chart-column.svg",
+            Ico::Line => "gb/chart-line.svg",
+            Ico::Combo => "gb/chart-no-axes-combined.svg",
+            Ico::Cross => "gb/grid-3x3.svg",
+            Ico::Scatter => "gb/chart-scatter.svg",
+            Ico::Gantt => "gb/chart-gantt.svg",
+            Ico::Slicer => "gb/list-filter.svg",
+            Ico::Table => "gb/table.svg",
+        }
+    }
+
+    /// 見せ方の印。
+    pub fn of_view(v: gb_core::board::View) -> Self {
+        use gb_core::board::View;
+        match v {
+            View::Kpi => Ico::Number,
+            View::Bar => Ico::Bar,
+            View::Column => Ico::Column,
+            View::Line => Ico::Line,
+            View::Combo => Ico::Combo,
+            View::Cross => Ico::Cross,
+            View::Scatter => Ico::Scatter,
+            View::Gantt => Ico::Gantt,
+            View::Slicer => Ico::Slicer,
+            View::Table => Ico::Table,
+        }
+    }
+}
+
+/// 印（大きさは px。色は控えの灰。変えるときは呼ぶ側が `.text_color(…)`。SVG は親の字の色を継がない）。
+pub fn icon(i: Ico, size: f32) -> gpui::Svg {
+    gpui::svg().path(i.path()).flex_none().size(u(size)).text_color(c(pal::SUB))
+}
+
+/// 印と字（ボタンの中身）。ink は印の色（字の色とそろえる）。
+pub fn labeled(i: Ico, text: impl Into<SharedString>, ink: u32) -> Div {
+    div().flex().items_center().gap(u(6.)).child(icon(i, 15.).text_color(c(ink))).child(text.into())
+}
+
+/// 印だけのボタン（線も地も無い。指を乗せると地が付く）。説明は呼ぶ側が `.tooltip(…)` で。
+pub fn btn_icon(id: impl Into<ElementId>, i: Ico) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(u(28.))
+        .rounded(u(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(pal::LINE2)))
+        .child(icon(i, 16.))
+}

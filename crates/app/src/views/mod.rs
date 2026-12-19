@@ -20,7 +20,7 @@ pub mod welcome;
 
 use crate::state::{AppState, Data, Note, state};
 use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::{Tone, btn, btn_primary, btn_quiet, chip, heading, kind_mark, seg, seg_btn, tip};
+use crate::widgets::{Ico, Tone, btn, btn_icon, btn_primary, btn_quiet, chip, heading, icon, kind_mark, labeled, seg, seg_btn, tip};
 use gb_core::board::{Board, Period};
 use gb_core::eval::BoardOut;
 use gb_core::profile::ColumnStat;
@@ -75,22 +75,24 @@ fn history_buttons(cx: &App) -> impl IntoElement + use<> {
     // 戻せる物が無いときは淡く（押しても何も起きないことが先に見える）
     let s = state(cx).read(cx);
     let one = |id: &'static str,
-               label: &'static str,
+               label: (Ico, &'static str),
                what: Option<&str>,
                verb: &str,
                keys: &str,
                f: fn(&mut AppState, &mut Context<AppState>)| {
         let on = what.is_some();
         let words = what.map_or(format!("{verb}変更はありません"), |w| format!("{verb}: {w}（{keys}）"));
-        btn(id, label).when(!on, |b| b.opacity(0.4).cursor_default()).tooltip(tip(words)).on_click(move |_, _, cx| {
-            if on {
-                state(cx).update(cx, f)
-            }
-        })
+        btn(id, labeled(label.0, label.1, pal::SUB)).when(!on, |b| b.opacity(0.4).cursor_default()).tooltip(tip(words)).on_click(
+            move |_, _, cx| {
+                if on {
+                    state(cx).update(cx, f)
+                }
+            },
+        )
     };
-    div().flex().gap(u(4.)).child(one("undo", "↶ 戻す", s.next_undo(), "元に戻す", "Ctrl+Z", AppState::undo)).child(one(
+    div().flex().gap(u(4.)).child(one("undo", (Ico::Undo, "戻す"), s.next_undo(), "元に戻す", "Ctrl+Z", AppState::undo)).child(one(
         "redo",
-        "↷ やり直す",
+        (Ico::Redo, "やり直す"),
         s.next_redo(),
         "やり直す",
         "Ctrl+Y",
@@ -361,17 +363,17 @@ impl MainView {
             .child(div().text_size(u(fs::SM)).child(status))
             .child(history_buttons(cx))
             .child(
-                btn("reload", "↻ 読み直す")
+                btn("reload", labeled(Ico::Reload, "読み直す", pal::SUB))
                     .tooltip(tip("ファイルを読み直す（F5）。ファイルが書き換わったら自動でも読み直します"))
                     .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.reload(cx))),
             )
             .child(
-                btn("open-other", "別のファイル")
+                btn("open-other", labeled(Ico::Open, "別のファイル", pal::SUB))
                     .tooltip(tip("ほかのファイルを開く（Ctrl+O）。ファイルを窓へ落としても開けます"))
                     .on_click(|_, _, cx| pick_file(cx)),
             )
             .child(
-                btn_primary("add", "＋ パネルを足す")
+                btn_primary("add", labeled(Ico::Plus, "パネルを足す", pal::PANE))
                     .tooltip(tip("パネルを足して、右の欄で組む（Ctrl+N）"))
                     .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx))),
             )
@@ -441,7 +443,7 @@ impl MainView {
         let chips = b.slicers.iter().enumerate().map(|(i, f)| {
             chip(
                 ("slicer", i),
-                div().flex().items_center().gap(u(6.)).child(f.label()).child(div().text_color(c(pal::PICK_INK)).child("✕")),
+                div().flex().items_center().gap(u(6.)).child(f.label()).child(icon(Ico::Close, 13.).text_color(c(pal::PICK_INK))),
                 Tone::Pick,
             )
             .cursor_pointer()
@@ -480,7 +482,7 @@ impl MainView {
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)))
             .children(chips)
             .child(
-                btn("add-filter", "＋ 絞る")
+                btn("add-filter", labeled(Ico::Filter, "絞る", pal::SUB))
                     .tooltip(tip("どの列でも、値や範囲でボード全体を絞る（Ctrl+F）"))
                     .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_picker_at(None, Some(e.position()), cx))),
             )
@@ -558,23 +560,31 @@ impl MainView {
                         )
                         .children(axis.map(|a| div().pt(u(4.)).child(a))),
                 )
-                // いつも見せる（隠すと、できることに気づけない）。目を引かないよう淡く
+                // いつも見せる（隠すと、できることに気づけない）。ただし字ではなく淡い線の印にし、行に指を乗せたときだけ濃くする
+                // （12 列で「絞る ＋」が 24 個並ぶと、列の名前より目を引く）
                 .child(
                     div()
                         .flex()
                         .flex_none()
                         .child(
-                            btn_quiet(("filter-col", i), "絞る")
-                                .text_size(u(fs::XS))
+                            btn_icon(("filter-col", i), Ico::Filter)
+                                .opacity(0.55)
+                                .group_hover("col", |s| s.opacity(1.))
                                 .tooltip(tip(format!("「{}」の値や範囲でボードを絞る", s.name)))
                                 .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
                                     me.open_picker_at(Some(filter_name.clone()), Some(e.position()), cx)
                                 })),
                         )
-                        .child(btn_quiet(("add-col", i), "＋").tooltip(tip(add_words(s))).on_click(move |_, _, cx| {
-                            let n = add_name.clone();
-                            state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
-                        })),
+                        .child(
+                            btn_icon(("add-col", i), Ico::Plus)
+                                .opacity(0.55)
+                                .group_hover("col", |s| s.opacity(1.))
+                                .tooltip(tip(add_words(s)))
+                                .on_click(move |_, _, cx| {
+                                    let n = add_name.clone();
+                                    state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                                }),
+                        ),
                 )
         }
     }
@@ -616,7 +626,7 @@ impl MainView {
                                 .child(div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(l.how())),
                         )
                         .child(
-                            btn_quiet(("unlink", i), "✕")
+                            btn_icon(("unlink", i), Ico::Close)
                                 .text_size(u(fs::XS))
                                 .tooltip(tip("このつなぎを外す（足した列・行が消えます）"))
                                 .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_link(i, cx))),
@@ -676,7 +686,7 @@ impl MainView {
                         )),
                     ))
                     .child(
-                        btn_quiet("link", "＋ つなぐ")
+                        btn_quiet("link", labeled(Ico::Link, "つなぐ", pal::FAINT))
                             .text_size(u(fs::SM))
                             .tooltip(tip("ほかの表やファイルを組み合わせて、同じボードで見る"))
                             .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_linker(Some(e.position()), cx))),
@@ -733,9 +743,8 @@ impl MainView {
                     .child(
                         div()
                             .id("note-x")
-                            .text_color(alpha(0xffffff, 0.7))
                             .cursor_pointer()
-                            .child("✕")
+                            .child(icon(Ico::Close, 14.).text_color(alpha(0xffffff, 0.75)))
                             .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.dismiss_note(cx))),
                     ),
             ),
