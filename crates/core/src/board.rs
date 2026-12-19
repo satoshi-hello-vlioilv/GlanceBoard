@@ -118,6 +118,19 @@ impl View {
         }
     }
 
+    /// 1 画面に収めるために低くするときの下限（幅・段）。大きさを変えるときの最小より高めにする
+    /// （最小まで潰すと、複合グラフは凡例と目盛りだけ・明細は 1 行だけになり、収めても読めない）。
+    pub fn squeeze_floor(self) -> (u8, u16) {
+        let (w, h) = self.min_size();
+        let floor = match self {
+            View::Combo | View::Gantt => 8,
+            View::Scatter | View::Table => 7,
+            View::Column | View::Line | View::Cross => 6,
+            _ => h,
+        };
+        (w, h.max(floor))
+    }
+
     /// 低くしても中身が欠けないか（描き縮めるだけの見せ方）。横棒・明細・スライサー・クロス集計・ガントは行が隠れる。
     pub fn elastic(self) -> bool {
         matches!(self, View::Column | View::Line | View::Combo | View::Scatter)
@@ -561,7 +574,7 @@ impl Board {
         let idx = self.indices(page);
         let mut rects: Vec<Rect> = idx.iter().map(|&i| self.rect(i)).collect();
         let before = rects.clone();
-        let mins: Vec<(u8, u16)> = idx.iter().map(|&i| self.panels[i].view.min_size()).collect();
+        let mins: Vec<(u8, u16)> = idx.iter().map(|&i| self.panels[i].view.squeeze_floor()).collect();
         let elastic: Vec<bool> = idx.iter().map(|&i| self.panels[i].view.elastic()).collect();
         layout::squeeze(&mut rects, &mins, &elastic, cap);
         for (&i, r) in idx.iter().zip(&rects) {

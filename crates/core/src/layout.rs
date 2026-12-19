@@ -103,8 +103,11 @@ pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Ve
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
-    // 押された物は、そのまま入る上の空きへ移す（大きさは変えない。ほかの物の幅が変わると、動かした結果が読めない。3 回目の評価）
+    // 押された物は、そのまま入る上の空きへ移す。それでも同じ段に残る隙間は、押された物を横へ伸ばして埋める
+    // （押されていない物の大きさは変えない。縦には伸ばさない: 中が空いたパネルになる。影に同じ形を見せるので、結果は読める）
     lift_into_holes(&mut v, Some(i));
+    let pushed: Vec<bool> = (0..v.len()).map(|j| j != i && v[j] != rects[j]).collect();
+    stretch_into_holes(&mut v, |j| pushed[j], false);
     // 最後に全部を上へ寄せる（落とした後の整え〈Board::settle〉と同じ形にする。影＝結果）
     compact(&mut v, None);
     v
@@ -190,7 +193,8 @@ pub fn stretch_into_holes(v: &mut [Rect], may: impl Fn(usize) -> bool, grow_down
 /// 高さに余り（最小より高い分）のある物を、同じ段に並ぶ物ごと 1 段ずつ低くし、そのたびに上へ寄せる。
 /// 低くして段の数が減る組のうち、余りのいちばん大きい組から。どれを低くしても減らなければやめる（最小の大きさは守る）。
 /// 収まったら true。
-/// elastic: 低くしても中身が欠けない物（推移・散布図など、描き縮めるだけの物）。横棒・明細のように低くすると行が隠れる物より先に低くする。
+/// elastic: 低くしても中身が欠けない物（推移・散布図など、描き縮めるだけの物）。横棒・明細のように低くすると行が隠れる物より
+/// 先に低くする（ただし 1 つだけを最小まで潰さないよう、余りの大きさと合わせて決める）。
 pub fn squeeze(v: &mut [Rect], mins: &[(u8, u16)], elastic: &[bool], cap: u16) -> bool {
     let min_h = |j: usize| mins.get(j).map_or(1, |m| m.1).max(1);
     for _ in 0..(v.len() * 64).max(1) {
@@ -215,9 +219,10 @@ pub fn squeeze(v: &mut [Rect], mins: &[(u8, u16)], elastic: &[bool], cap: u16) -
                     w[j].h -= 1;
                 }
                 compact(&mut w, None);
+                // 余りの大きい組から。描き縮めるだけの物は余りを 1.5 倍に見る（先に低くなるが、低くなり切る前にほかの番も来る）
                 let slack = g.iter().map(|&j| v[j].h - min_h(j)).min().unwrap_or(0);
                 let soft = g.iter().all(|&j| elastic.get(j).copied().unwrap_or(false));
-                (depth(&w) < now).then_some(((soft, slack), w))
+                (depth(&w) < now).then_some((slack * if soft { 3 } else { 2 }, w))
             })
             .max_by_key(|(key, _)| *key);
         match best {
@@ -309,9 +314,9 @@ mod tests {
         assert_eq!(out[5], r(0, 0, 8, 9), "落とした所に置く");
         assert_eq!(out[2], v[2], "当たらない物は動かない");
         assert_eq!(out[3], v[3]);
-        // 当たった物は、下へ押すのでなく、収まる上の空き（落とした物の横）へ移る（v0.10.0）。大きさは変えない
+        // 当たった物は、下へ押すのでなく、収まる上の空き（落とした物の横）へ移る（v0.10.0）
         assert!(out[0].y < 9 && out[1].y < 9, "{out:?}");
-        assert_eq!((out[0].w, out[0].h, out[1].w, out[1].h), (6, 5, 6, 5));
+        assert_eq!((out[0].h, out[1].h), (5, 5), "高さは変えない（隙間は横へ伸ばして埋める）");
         let pushed_down = {
             let mut w = v.clone();
             w[5] = r(0, 0, 8, 9);
@@ -344,9 +349,9 @@ mod tests {
         assert!(v.iter().zip(&mins).all(|(r, m)| r.h >= m.1), "{v:?}");
         assert_eq!(v[4].h, v[5].h, "同じ段に並ぶ物は一緒に低くなる");
         assert_eq!(holes(&v), 0, "{v:?}");
-        // 数字は最小なので変わらない。明細は推移が低くなり切るまで低くしない
+        // 数字は最小なので変わらない。推移（描き縮めるだけ）は明細より多く低くなる
         assert!(v[..4].iter().all(|r| r.h == 4));
-        assert_eq!(v[7].h, 10, "{v:?}");
+        assert!(12 - v[6].h > 10 - v[7].h, "{v:?}");
         // 最小でも入らなければ、入る所まで低くして false
         let mut w = v.clone();
         assert!(!squeeze(&mut w, &mins, &elastic, 10));
