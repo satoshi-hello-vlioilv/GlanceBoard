@@ -17,7 +17,9 @@ use gb_core::profile::ColumnStat;
 use gb_core::query::Series;
 use gb_core::table::Kind;
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, SharedString, div, relative};
+use gpui::{AnyElement, FontWeight, Pixels, Point, SharedString, div, point, relative};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// 「前の 30 日より」など（前の期間と比べた言葉）。
 fn compare_words(p: &Period) -> Option<String> {
@@ -65,6 +67,17 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
         }
         View::Table => parts.push("新しい順".into()),
         View::Scatter => parts.push("1 点が 1 行".into()),
+        View::Gantt => {
+            let scale = match (out, p.bucket) {
+                (Some(Out::Gantt(g)), None) => format!("目盛り: {}（自動）", g.bucket.scale_label()),
+                (_, Some(k)) => format!("目盛り: {}", k.scale_label()),
+                _ => "目盛りは自動".into(),
+            };
+            if let (Some(a), Some(z)) = (&p.start, &p.end) {
+                parts.push(format!("{a} → {z}"));
+            }
+            parts.push(scale);
+        }
         View::Slicer => parts.push(match (counted, rest) {
             (true, n) if n > 0 => format!("多い順 · 上位 {shown} / 全 {} 種類 · 押して絞る", shown + n),
             (true, _) => format!("全 {shown} 種類 · 押して絞る（いくつでも）"),
@@ -77,7 +90,7 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
     if !p.filters.is_empty() {
         parts.push(p.filters.iter().map(|f| f.label()).collect::<Vec<_>>().join("・"));
     }
-    if !p.title.trim().is_empty() && p.view != View::Table {
+    if !p.title.trim().is_empty() && !matches!(p.view, View::Table | View::Gantt) {
         parts.push(p.measure.label());
     }
     parts.join(" · ")
@@ -88,13 +101,20 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
 /// 狭いパネルで字と線が重なったり、見出しが「重…」まで切れたりしないように（読めない物は出さない）。
 pub const NARROW_PX: f32 = 280.0;
 
-/// `width` はパネルの外枠の幅（px。分からなければ広いとみなす）。
+/// `size` はパネルの外枠の幅と高さ（px）。引くときに、指について動く札をパネルと同じ大きさにする。
 /// stats は表全体の列の性質（色分けの値の色を、表全体で多い順に決めるため）。
-pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], editing: bool, stale: bool, width: f32) -> AnyElement {
+pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], editing: bool, stale: bool, size: (f32, f32)) -> AnyElement {
     let order = p.split.as_deref().and_then(|c| stats.iter().find(|s| s.name == c)).map_or(&[][..], |s| s.top.as_slice());
     let id = p.id;
-    let narrow = width < NARROW_PX;
-    let drag = PanelDrag { id, resize: false, title: p.title().into() };
+    let narrow = size.0 < NARROW_PX;
+    // 低いパネル（1 画面に収めて低くなった）は、小見出しを省き、下の余白を詰める（中身の数字を切らない）。
+    // 小見出しの言葉は見出しに指を乗せれば出る
+    let short = size.1 < SHORT_PX;
+    let head_h = if short { HEAD_H - 16.0 } else { HEAD_H };
+    let body_pad = if short { 12.0 } else { 18.0 };
+    // 中身の高さ（見出しの帯と余白を除く）。1 画面に収めて低くなったとき、中身を合わせる
+    let body_h = size.1 - head_h - body_pad - 2.0 * BORDER;
+    let drag = PanelDrag::new(id, false, p.title().into(), size);
     let grip = div()
         .id(("grip", id))
         .flex()
@@ -119,46 +139,66 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], edit
                         .text_ellipsis()
                         .child(p.title()),
                 )
-                .child(
-                    div()
-                        .text_size(u(fs::XS))
-                        .text_color(c(pal::FAINT))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(subtitle(p, b, out)),
-                ),
+                .when(!short, |d| {
+                    d.child(
+                        div()
+                            .text_size(u(fs::XS))
+                            .text_color(c(pal::FAINT))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(subtitle(p, b, out)),
+                    )
+                }),
         )
-        .tooltip(tip("引いて動かす（矢印キーでも動かせます）"))
-        .on_drag(drag, |d: &PanelDrag, _, _, cx| cx.new(|_| Ghost(Some(d.title.clone()))));
-    let head = div().flex().items_start().gap(u(4.)).pl(u(10.)).pr(u(8.)).pt(u(10.)).child(grip).child(
-        div()
-            .flex()
-            .flex_none()
-            .child(
-                btn_quiet(("edit", id), "✎")
-                    .tooltip(tip("組み直す（見せ方・数え方・列）"))
-                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
-            )
-            .when(!narrow, |d| {
-                d.child(
-                    btn_quiet(("dup", id), "⧉")
-                        .tooltip(tip("写す（同じパネルをすぐ下に作る）"))
-                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
-                )
+        .tooltip(tip(if short {
+            format!("{}\n引いて動かす（矢印キーでも動かせます）", subtitle(p, b, out))
+        } else {
+            "引いて動かす（矢印キーでも動かせます）".to_string()
+        }));
+    // 見出しの帯のどこでも引ける（つかむ所が広いほど押しやすい）。帯の左上はパネルの左上（枠の 1px 内）なので、
+    // つかんだ所はパネルの左上からの位置がそのまま分かる（v0.7.0 D1: 指とパネルがずれない）
+    let head = div()
+        .id(("head", id))
+        .flex()
+        .items_start()
+        .gap(u(4.))
+        .pl(u(10.))
+        .pr(u(8.))
+        .pt(u(10.))
+        .on_drag(drag, |d: &PanelDrag, at, _, cx| {
+            d.grab.set(Some(at + point(u(BORDER), u(BORDER))));
+            cx.new(|_| Ghost::Panel { title: d.title.clone(), size: d.size })
+        })
+        .child(grip)
+        .child(
+            div()
+                .flex()
+                .flex_none()
                 .child(
-                    btn_quiet(("remove", id), "✕")
-                        .tooltip(tip("外す（すぐ下の知らせから元に戻せます）"))
-                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
+                    btn_quiet(("edit", id), "✎")
+                        .tooltip(tip("組み直す（見せ方・数え方・列）"))
+                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
                 )
-            }),
-    );
+                .when(!narrow, |d| {
+                    d.child(
+                        btn_quiet(("dup", id), "⧉")
+                            .tooltip(tip("写す（同じパネルをすぐ下に作る）"))
+                            .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
+                    )
+                    .child(
+                        btn_quiet(("remove", id), "✕")
+                            .tooltip(tip("外す（すぐ下の知らせから元に戻せます）"))
+                            .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
+                    )
+                }),
+        );
     let body: AnyElement = match out {
         None => charts::empty("数えています…").into_any_element(),
         Some(Out::Problem(why)) => problem(id, why).into_any_element(),
-        Some(Out::Kpi(k)) => kpi(p, k, b, !narrow).into_any_element(),
+        Some(Out::Kpi(k)) => kpi(p, k, b, !narrow, body_h < KPI_TALL).into_any_element(),
         Some(Out::Series { series, ratio }) => match p.view {
-            View::Bar => bars(p, series, *ratio, b),
+            View::Bar => bars(p, series, *ratio, b, body_h),
             View::Slicer => super::slicer::slicer(p, series, b),
             _ => {
                 let labels = series.keys.iter().map(|k| k.text(series.bucket)).collect();
@@ -177,6 +217,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], edit
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
         },
         Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b),
+        Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0),
         Some(Out::Rows(r)) => table(id, r).into_any_element(),
     };
     div()
@@ -193,7 +234,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], edit
         .opacity(if stale { 0.7 } else { 1. })
         .relative()
         .child(head)
-        .child(div().flex_1().min_h_0().px(u(16.)).pb(u(12.)).pt(u(6.)).child(body))
+        .child(div().flex_1().min_h_0().px(u(16.)).pb(u(body_pad - 6.)).pt(u(6.)).child(body))
         .child(resize_corner(id))
         .into_any_element()
 }
@@ -205,7 +246,7 @@ fn resize_corner(id: u64) -> impl IntoElement + use<> {
         .absolute()
         .right_0()
         .bottom_0()
-        .size(u(18.))
+        .size(u(CORNER))
         .flex()
         .items_end()
         .justify_end()
@@ -219,8 +260,27 @@ fn resize_corner(id: u64) -> impl IntoElement + use<> {
         .hover(|s| s.text_color(c(pal::ACC)))
         .child("◢")
         .tooltip(tip("引いて大きさを変える（Shift+矢印キーでも）"))
-        .on_drag(PanelDrag { id, resize: true, title: SharedString::default() }, |_, _, _, cx| cx.new(|_| Ghost(None)))
+        .on_drag(PanelDrag::new(id, true, SharedString::default(), (0., 0.)), |d: &PanelDrag, at, _, cx| {
+            // 角の左上は、升の右下から（隙間 + 角の大きさ）だけ内側
+            let inset = u(GAP + CORNER);
+            d.grab.set(Some(at - point(inset, inset)));
+            cx.new(|_| Ghost::None)
+        })
 }
+
+/// 見出しの帯の高さ（px。見出し・小見出しの 2 行と上の余白）。
+const HEAD_H: f32 = 50.0;
+/// パネルの高さがこれより低いと、小見出しを省く（px）。
+const SHORT_PX: f32 = 112.0;
+/// 数字のパネルの中身がこれより低いと、比べの言葉を数字の横へ置く（下に置くと切れる）。
+const KPI_TALL: f32 = 72.0;
+/// 横棒 1 本の高さ（px。間を含む）。
+const BAR_ROW: f32 = 23.0;
+
+/// 右下の角の大きさ（px）。
+const CORNER: f32 = 18.0;
+/// パネルの枠の太さ（px）。
+const BORDER: f32 = 1.0;
 
 /// 引いている物（パネルを動かす・大きさを変える）。
 #[derive(Clone)]
@@ -228,16 +288,31 @@ pub struct PanelDrag {
     pub id: u64,
     pub resize: bool,
     pub title: SharedString,
+    /// パネルの外枠の大きさ（px。指について動く札の大きさ）
+    pub size: (f32, f32),
+    /// 押した所（動かす: 升の左上から。大きさ: 升の右下から）。引き始めたときに入る。
+    /// 最初に届いた指の動きから求めると、速く引いたときにその分だけずれていた（v0.6.2 まで）
+    pub grab: Rc<Cell<Option<Point<Pixels>>>>,
 }
 
-/// 指について動く札（動かすときは見出し・列の名前。大きさのときは何も出さず、升の上の影で見せる）。
-pub struct Ghost(pub Option<SharedString>);
+impl PanelDrag {
+    fn new(id: u64, resize: bool, title: SharedString, size: (f32, f32)) -> Self {
+        Self { id, resize, title, size, grab: Rc::default() }
+    }
+}
+
+/// 指について動く物。動かすときはパネルと同じ大きさの淡い札（つかんだ所が指の下に留まる）。
+/// 大きさのときは何も出さず、升の上の影で見せる。列を引くときは列の名前の札。
+pub enum Ghost {
+    None,
+    Panel { title: SharedString, size: (f32, f32) },
+    Label(SharedString),
+}
 
 impl Render for Ghost {
     fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        match &self.0 {
-            None => div(),
-            Some(t) => div()
+        let label = |t: SharedString| {
+            div()
                 .flex()
                 .items_center()
                 .gap(u(8.))
@@ -253,7 +328,29 @@ impl Render for Ghost {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(pal::TXT))
                 .child(div().text_color(c(pal::ACC)).child("⠿"))
-                .child(t.clone()),
+                .child(t)
+        };
+        match self {
+            Ghost::None => div(),
+            Ghost::Label(t) => label(t.clone()),
+            Ghost::Panel { title, size } => div()
+                .w(u(size.0))
+                .h(u(size.1))
+                .rounded(u(10.))
+                .border_2()
+                .border_color(c(pal::ACC))
+                .bg(alpha(pal::PANE, 0.72))
+                .shadow_lg()
+                .cursor_grabbing()
+                .pl(u(10.))
+                .pt(u(10.))
+                .flex()
+                .gap(u(6.))
+                .text_size(u(fs::MD))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(pal::TXT))
+                .child(div().text_color(c(pal::ACC)).child("⠿"))
+                .child(title.clone()),
         }
     }
 }
@@ -275,7 +372,9 @@ fn problem(id: u64, why: &str) -> impl IntoElement + use<> {
         )
 }
 
-fn kpi(p: &Panel, k: &Kpi, b: &Board, with_spark: bool) -> impl IntoElement + use<> {
+/// tight: 中身が低い（比べの言葉を数字の横の 1 行へ。小さな推移は出さない）。
+fn kpi(p: &Panel, k: &Kpi, b: &Board, with_spark: bool, tight: bool) -> impl IntoElement + use<> {
+    let with_spark = with_spark && !tight;
     let delta = match (k.value, k.prev, compare_words(&b.period)) {
         (Some(now), Some(prev), Some(words)) => {
             let arrow = if now > prev {
@@ -337,22 +436,35 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, with_spark: bool) -> impl IntoElement + us
                         )
                         .when_some(exact, |d, e| d.tooltip(tip(format!("{e}{}", unit(p))))),
                 )
-                .when(with_spark, |d| {
-                    d.child(div().w(u(96.)).h(u(30.)).flex_none().child(charts::spark(k.spark.clone(), k.spark_partial)))
+                .when(with_spark, |d| d.child(div().w(u(96.)).h(u(30.)).flex_none().child(charts::spark(k.spark.clone(), k.spark_partial))))
+                .when(tight, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.55))
+                            .text_size(u(fs::XS))
+                            .text_color(c(pal::SUB))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(delta.clone().unwrap_or_default()),
+                    )
                 }),
         )
-        .child(
-            div()
-                .id(("delta", p.id))
-                .mt_auto()
-                .text_size(u(fs::XS))
-                .text_color(c(pal::SUB))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(delta.unwrap_or_default())
-                .when_some(delta_tip, |d, t| d.tooltip(tip(t))),
-        )
+        .when(!tight, |d| {
+            d.child(
+                div()
+                    .id(("delta", p.id))
+                    .mt_auto()
+                    .text_size(u(fs::XS))
+                    .text_color(c(pal::SUB))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(delta.unwrap_or_default())
+                    .when_some(delta_tip, |d, t| d.tooltip(tip(t))),
+            )
+        })
 }
 
 /// 項目の名前の欄の幅の上限（これより長い名前は … で切り、指を乗せれば全部出る）。
@@ -366,7 +478,8 @@ pub(super) fn label_width(labels: &[String]) -> f32 {
 }
 
 /// 項目ごとの横棒（押すと、その値でボードを絞る）。
-fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board) -> AnyElement {
+/// body_h: 中身の高さ（px）。入りきらない本数があれば、下に「あと n 本」と言う（切れた棒の下にも続きがあると分かる）。
+fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32) -> AnyElement {
     if s.keys.is_empty() {
         return charts::empty("この期間にはデータがありません").into_any_element();
     }
@@ -445,7 +558,33 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board) -> AnyElement {
                 .tooltip(tip("多い順に入らなかった項目の合計（本数は ✎ から変えられます）")),
         );
     }
-    div().id(("bars", p.id)).size_full().overflow_y_scroll().child(list).into_any_element()
+    let total = s.keys.len() + usize::from(s.rest.is_some());
+    let fit = (body_h / BAR_ROW).floor().max(1.0) as usize;
+    let more = (total > fit).then(|| total + 1 - fit);
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        // 入りきらないときは、棒をまるごと入る本数の高さにする（半分に切れた棒を見せない）
+        .child(
+            div()
+                .id(("bars", p.id))
+                .when_some(more, |d, _| d.h(u((fit.saturating_sub(1)).max(1) as f32 * BAR_ROW)))
+                .when(more.is_none(), |d| d.flex_1())
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(list),
+        )
+        .children(more.map(|n| {
+            div()
+                .flex_none()
+                .h(u(BAR_ROW - 4.))
+                .px(u(4.))
+                .text_size(u(fs::XS))
+                .text_color(c(pal::FAINT))
+                .child(format!("↓ あと {n} 本（下へ送るか、パネルを広げると見えます）"))
+        }))
+        .into_any_element()
 }
 
 /// 明細（新しい順。数は右寄せの等幅）。

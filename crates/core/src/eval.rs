@@ -52,6 +52,8 @@ pub enum Out {
     },
     /// 散布図の点
     Points(query::Scatter),
+    /// ガントチャートの棒
+    Gantt(crate::gantt::Gantt),
     Rows(Rows),
     /// 描けない訳（列が無い・数え方が合わない など。直し方が分かる字で）
     Problem(String),
@@ -84,6 +86,9 @@ pub fn rows_without(t: &Table, b: &Board, column: &str) -> Vec<u32> {
     f.extend(period_filter(b, h.range));
     query::select(t, &f).unwrap_or_default()
 }
+
+/// 明細の列を決めていないときに見せる、左からの列の数。
+pub const TABLE_COLUMNS: usize = 8;
 
 /// 割合として見せる数え方か（はい/いいえの列の平均 = 「はい」の割合）。
 pub fn is_ratio(t: &Table, m: &Measure) -> bool {
@@ -192,13 +197,32 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], cx: &Ctx) -> Out {
                 let y = p.measure.column.as_deref().ok_or("縦の列を選んでください（組む欄の「縦」）")?;
                 Out::Points(query::scatter(t, &rows, x, y, p.split.as_deref().map(|s| (s, SPLIT_TOP)), query::SCATTER_MAX)?)
             }
+            View::Gantt => {
+                let start = p.start.as_deref().ok_or("開始の日時の列を選んでください（組む欄の「開始」）")?;
+                let end = p.end.as_deref().ok_or("終了の日時の列を選んでください（組む欄の「終了」）")?;
+                let spec = crate::gantt::Spec {
+                    start,
+                    end,
+                    lane: p.group.as_deref(),
+                    split: p.split.as_deref().map(|s| (s, SPLIT_TOP)),
+                    label: p.label.as_deref(),
+                    top: p.top,
+                    window: range,
+                    latest: cx.latest,
+                    bucket: p.bucket,
+                };
+                Out::Gantt(crate::gantt::gantt(t, &rows, &spec)?)
+            }
             View::Slicer => {
                 let g = p.group.as_deref().ok_or("絞る項目の列を選んでください（組む欄の「項目」）")?;
                 Out::Series { series: query::by_category(t, &rows, g, &Measure::count(), SLICER_TOP)?, ratio: false }
             }
             View::Table => {
-                let names: Vec<String> =
-                    if p.columns.is_empty() { t.columns.iter().take(8).map(|c| c.name.clone()).collect() } else { p.columns.clone() };
+                let names: Vec<String> = if p.columns.is_empty() {
+                    t.columns.iter().take(TABLE_COLUMNS).map(|c| c.name.clone()).collect()
+                } else {
+                    p.columns.clone()
+                };
                 let idx: Vec<usize> =
                     names.iter().map(|n| t.index(n).ok_or(format!("列「{n}」が表にありません"))).collect::<Result<_, _>>()?;
                 let order = time.map(|tc| (tc, true));
@@ -245,7 +269,7 @@ fn pad(s: Series, b: Bucket, from: i64, to: i64) -> Series {
 /// パネルが項目として描く列（ボード全体の絞り込みのうち、これらの列の物はそのパネルでは外す）。
 pub fn own_columns(p: &Panel) -> Vec<&str> {
     let mut v: Vec<&str> = match p.view {
-        View::Bar | View::Cross => p.group.iter().chain(&p.split).map(String::as_str).collect(),
+        View::Bar | View::Cross | View::Gantt => p.group.iter().chain(&p.split).map(String::as_str).collect(),
         View::Slicer => p.group.iter().map(String::as_str).collect(),
         View::Column | View::Line | View::Scatter => p.split.iter().map(String::as_str).collect(),
         View::Kpi | View::Table => vec![],

@@ -39,6 +39,19 @@ impl Rect {
     }
 }
 
+/// 1 画面に収めるときの、段の高さの下限と上限（px）。下限より細かくなるなら収めず、下へ積む（字が読めない高さにしない）。
+pub const FIT_MIN: f32 = 26.0;
+pub const FIT_MAX: f32 = ROW_PX * 2.5;
+
+/// 1 画面に収める段の高さ（px）。高さ height の所へ depth 段を入れる。下限より細かくなるなら None（下へ積む）。
+pub fn fit_row(height: f32, depth: u16) -> Option<f32> {
+    if depth == 0 {
+        return Some(ROW_PX);
+    }
+    let row = height / depth as f32;
+    (row >= FIT_MIN).then(|| row.min(FIT_MAX))
+}
+
 /// いちばん下の段（升の高さ）。
 pub fn depth(rects: &[Rect]) -> u16 {
     rects.iter().map(Rect::bottom).max().unwrap_or(0)
@@ -235,6 +248,16 @@ mod tests {
         assert_eq!(r(20, 3, 10, 1).fit((4, 4)), r(14, 3, 10, 4));
         assert_eq!(r(22, 0, 2, 2).fit((6, 5)), r(18, 0, 6, 5));
         assert_eq!(r(0, 0, 40, 5).fit((4, 4)), r(0, 0, 24, 5));
+    }
+
+    /// 1 画面に収める: 段の高さを画面に合わせる。細かくなりすぎるなら収めない（下へ積む）。
+    #[test]
+    fn fitting_sizes_rows_to_the_screen_within_limits() {
+        assert_eq!(fit_row(960.0, 30), Some(32.0));
+        assert_eq!(fit_row(960.0, 36), Some(960.0 / 36.0));
+        assert_eq!(fit_row(960.0, 40), None, "24px の段は細かすぎる（数字のパネルが切れる）");
+        assert_eq!(fit_row(960.0, 4), Some(FIT_MAX), "少ないパネルを大きくしすぎない");
+        assert_eq!(fit_row(960.0, 0), Some(ROW_PX));
     }
 
     /// 古い升（12 列・146px）から移しても、重ならず、見た目の高さがほぼ同じ。

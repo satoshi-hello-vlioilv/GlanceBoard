@@ -93,10 +93,13 @@ pub enum View {
     Scatter,
     /// 項目の値を並べて、押して絞る札（ボード全体に効く）
     Slicer,
+    /// 1 行を開始〜終了の棒にして、行の列ごとに時の上へ並べる（ガントチャート）
+    Gantt,
 }
 
 impl View {
-    pub const ALL: [View; 8] = [View::Kpi, View::Bar, View::Column, View::Line, View::Cross, View::Scatter, View::Slicer, View::Table];
+    pub const ALL: [View; 9] =
+        [View::Kpi, View::Bar, View::Column, View::Line, View::Cross, View::Scatter, View::Gantt, View::Slicer, View::Table];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -108,6 +111,7 @@ impl View {
             View::Cross => "クロス集計",
             View::Scatter => "散布図",
             View::Slicer => "スライサー",
+            View::Gantt => "ガントチャート",
         }
     }
 
@@ -122,6 +126,7 @@ impl View {
             View::Cross => "設備 × 合金 のように 2 つの項目の組を表で。濃いほど多い",
             View::Scatter => "板厚と重量のように、2 つの数の関係を点で",
             View::Slicer => "値を並べて、押してボード全体を絞る",
+            View::Gantt => "1 行を開始〜終了の棒にして、設備などの行ごとに時の上へ並べる",
         }
     }
 
@@ -132,7 +137,7 @@ impl View {
 
     /// 色分け（もう 1 つの項目）を使えるか。
     pub fn can_split(self) -> bool {
-        matches!(self, View::Bar | View::Column | View::Line | View::Cross | View::Scatter)
+        matches!(self, View::Bar | View::Column | View::Line | View::Cross | View::Scatter | View::Gantt)
     }
 
     /// これより小さくすると中身が読めない大きさ（24 列の升の列・段）。
@@ -144,6 +149,7 @@ impl View {
             View::Table | View::Cross => (8, 6),
             View::Scatter => (6, 6),
             View::Slicer => (4, 4),
+            View::Gantt => (10, 7),
         }
     }
 
@@ -157,6 +163,7 @@ impl View {
             View::Cross => Size { w: 8, h: 3 },
             View::Scatter => Size { w: 6, h: 3 },
             View::Slicer => Size { w: 3, h: 2 },
+            View::Gantt => Size { w: 12, h: 3 },
         }
     }
 }
@@ -186,7 +193,15 @@ pub struct Panel {
     /// 色分けの列（棒・推移を積み上げ・線で分ける。クロス集計では列の見出し）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<String>,
-    /// 時の区切り（推移。None は期間の長さから自動）
+    /// ガントチャートの開始・終了の日時の列（終了が空の行は、まだ続いている物として表の最新の時刻まで描く）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    /// ガントチャートの棒に書く字の列（ロット番号など）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// 時の区切り（推移の区切り・ガントチャートの目盛り。None は期間の長さから自動）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bucket: Option<Bucket>,
     /// 横棒の本数
@@ -225,6 +240,9 @@ impl Panel {
             group: None,
             x: None,
             split: None,
+            start: None,
+            end: None,
+            label: None,
             bucket: None,
             top: default_top(),
             columns: vec![],
@@ -259,6 +277,10 @@ impl Panel {
                 _ => "散布図".into(),
             },
             View::Slicer => self.group.as_deref().map_or("スライサー".into(), |g| format!("{g}で絞る")),
+            View::Gantt => match &self.group {
+                Some(g) => format!("{g}ごとのガントチャート{by}"),
+                None => "ガントチャート".into(),
+            },
         }
     }
 }
@@ -285,6 +307,9 @@ pub struct Board {
     /// 今見ているページ（0 から）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub page: u16,
+    /// 下へ積む（升の段の高さを決めて、はみ出した分は下へ送って見る）。偽なら 1 画面に収める（段の高さを画面に合わせる）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scroll: bool,
 }
 
 impl Board {
@@ -732,6 +757,7 @@ mod tests {
             panels: vec![],
             pages: vec![],
             page: 0,
+            scroll: false,
         };
         b.toggle_value("設備", "CR1");
         b.toggle_value("設備", "SL2");

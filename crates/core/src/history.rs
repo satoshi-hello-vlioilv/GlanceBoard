@@ -128,6 +128,9 @@ fn change(before: &Board, after: &Board) -> Option<(String, String)> {
     if before.links != after.links {
         return said(if after.links.len() > before.links.len() { "表をつなぐ".into() } else { "表のつなぎを外す".into() });
     }
+    if before.scroll != after.scroll {
+        return said(if after.scroll { "ボードを下へ積む".into() } else { "ボードを 1 画面に収める".into() });
+    }
     if before.time_column != after.time_column {
         return said(format!("期間の列を「{}」にする", after.time_column.clone().unwrap_or_default()));
     }

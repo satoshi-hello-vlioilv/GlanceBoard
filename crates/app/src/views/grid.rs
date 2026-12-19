@@ -18,6 +18,7 @@ use gb_core::eval::BoardOut;
 use gb_core::layout::{self, COLS, ROW_PX, Rect};
 use gb_core::slot;
 use gpui::prelude::*;
+use gpui::{Bounds, canvas};
 use gpui::{Context, DragMoveEvent, Pixels, Point, SharedString, div, point, relative};
 use std::sync::Arc;
 
@@ -92,18 +93,19 @@ impl MainView {
         };
         let Some(r) = state(cx).read(cx).board.as_ref().and_then(|b| b.panel(id)).and_then(|p| p.at) else { return };
         let col = f32::from(e.bounds.size.width) / COLS as f32;
-        let row = f32::from(u(ROW_PX));
+        let row = self.row_px;
         let pos = e.event.position - e.bounds.origin;
         let grab = match &self.live {
             Some(l) if l.id == id && l.resize == resize => l.grab,
-            _ => {
+            // 押した所（引き始めに入る）。無ければ、今の指の位置から（前の決まり）
+            _ => e.drag(cx).grab.get().unwrap_or_else(|| {
                 let corner = if resize {
                     point(u((r.x + r.w) as f32 * col), u(r.bottom() as f32 * row))
                 } else {
                     point(u(r.x as f32 * col), u(r.y as f32 * row))
                 };
                 pos - corner
-            }
+            }),
         };
         let target = target_for(r, resize, pos, grab, col, row);
         if self.live.as_ref().map(|l| l.target) != Some(target) {
@@ -125,6 +127,7 @@ impl MainView {
     /// 列を引いている間。指の下が変わったときだけ描き直す。
     fn column_to(&mut self, e: &DragMoveEvent<ColumnDrag>, cx: &mut Context<Self>) {
         let name = e.drag(cx).name.clone();
+        let row = self.row_px;
         let st = state(cx).read(cx);
         let over = st.board.as_ref().zip(st.data.as_ref()).and_then(|(b, d)| {
             let s = d.stat(&name)?;
@@ -132,7 +135,7 @@ impl MainView {
             let inside = e.bounds.contains(&e.event.position);
             let size = slot::for_column(0, s).size;
             let size = layout::from_legacy(0, 0, size.w, size.h);
-            inside.then(|| column_target(b, size, pos, f32::from(e.bounds.size.width) / COLS as f32, f32::from(u(ROW_PX))))
+            inside.then(|| column_target(b, size, pos, f32::from(e.bounds.size.width) / COLS as f32, row))
         });
         if self.col_live.as_ref().map(|l| (&l.name, l.over)) != Some((&name, over)) {
             self.col_live = Some(ColLive { name, over });
@@ -181,6 +184,16 @@ impl MainView {
         };
         // 見ているページのパネルだけ（置き場所はページごと）
         let shown: Vec<(&Panel, Rect)> = b.panels.iter().zip(rects).filter(|(p, _)| p.page == b.page).collect();
+        // 段の高さ: 1 画面に収めるなら、落ち着いた形（引いている途中の形ではない）の段の数を、升の見えている高さに合わせる。
+        // 引いている間は変えない（指の下で升の大きさが変わると、狙った所がずれる）
+        if live.is_none() && col.is_none() {
+            let settled: Vec<Rect> = b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == b.page).map(|(_, r)| r).collect();
+            let avail = self.grid_h.get() - 2.0 * PAD;
+            let fit = (!b.scroll).then(|| layout::fit_row(avail, layout::depth(&settled))).flatten();
+            self.fit_failed = !b.scroll && fit.is_none() && avail > 0.0;
+            self.row_px = fit.unwrap_or(ROW_PX);
+        }
+        let row_px = self.row_px;
         let rows = gb_core::layout::depth(&shown.iter().map(|(_, r)| *r).collect::<Vec<_>>())
             + if live.is_some() || col.is_some() { 12 } else { 0 };
         let place = |r: &Rect| {
@@ -188,8 +201,8 @@ impl MainView {
                 .absolute()
                 .left(relative(r.x as f32 / COLS as f32))
                 .w(relative(r.w as f32 / COLS as f32))
-                .top(u(r.y as f32 * ROW_PX))
-                .h(u(r.h as f32 * ROW_PX))
+                .top(u(r.y as f32 * row_px))
+                .h(u(r.h as f32 * row_px))
                 .pr(u(panel::GAP))
                 .pb(u(panel::GAP))
         };
@@ -197,7 +210,7 @@ impl MainView {
         let stats = state(cx).read(cx).data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
         let items = shown.into_iter().map(|(p, r)| {
             let r = &r;
-            let w = canvas_w * r.w as f32 / COLS as f32 - panel::GAP;
+            let w = (canvas_w * r.w as f32 / COLS as f32 - panel::GAP, r.h as f32 * row_px - panel::GAP);
             let o = out.and_then(|o| o.panels.iter().find(|(id, _)| *id == p.id)).map(|(_, o)| o);
             match live {
                 // 動かしている物の所には、落とす先の影だけ（本体は指について動く）
@@ -240,11 +253,11 @@ impl MainView {
                     .child(format!("ここに「{}」を作る", slot::for_column(0, s).title())),
             )
         });
-        let canvas = div()
+        let area = div()
             .id("canvas")
             .relative()
             .w_full()
-            .h(u(rows as f32 * ROW_PX))
+            .h(u(rows as f32 * row_px))
             // 引いている間は、升の目をうっすら見せる（どこに収まるかの手がかり）
             .when(live.is_some() || col.is_some(), |d| d.bg(alpha(pal::ACC, 0.025)))
             .on_drag_move(cx.listener(|me, e: &DragMoveEvent<PanelDrag>, _, cx| me.drag_to(e, cx)))
@@ -253,13 +266,27 @@ impl MainView {
             .on_drop(cx.listener(|me, d: &ColumnDrag, _, cx| me.drop_column(d, cx)))
             .children(items)
             .children(ghost);
-        div()
-            .id("grid")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(canvas))
+        // 升の見えている高さを量る（1 画面に収める段の高さの元）。変わったら描き直す
+        let seen = self.grid_h.clone();
+        let measure = canvas(
+            move |bounds: Bounds<gpui::Pixels>, window, _| {
+                let h = f32::from(bounds.size.height);
+                if (seen.get() - h).abs() > 0.5 {
+                    seen.set(h);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        div().flex_1().min_w_0().h_full().relative().child(measure).child(
+            div()
+                .id("grid")
+                .size_full()
+                .overflow_y_scroll()
+                .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+        )
     }
 }
 
@@ -369,6 +396,35 @@ mod tests {
         // 升の外へ出しても、はみ出さない
         let far = point(px(-500.), px(-500.));
         assert_eq!(target_for(start, false, far, grab, col, row), r(0, 0, 6, 5));
+    }
+
+    /// ずれの物差し: 置いた所でつかんだ点がどこに来るかと、指の位置との差（px）。
+    fn gap(t: Rect, grab: Point<Pixels>, pos: Point<Pixels>, col: f32, row: f32) -> (f32, f32) {
+        let x = t.x as f32 * col + f32::from(grab.x) - f32::from(pos.x);
+        let y = t.y as f32 * row + f32::from(grab.y) - f32::from(pos.y);
+        (x.abs(), y.abs())
+    }
+
+    /// 速く引くと、最初に届いた指の動きは押した所から離れている。押した所を覚えれば、ずれは升の半分まで（升に合わせる分）。
+    /// 最初の動きから求めると、その動いた分（ここでは 80px・2 列）だけずれていた（v0.6.2 まで）。
+    #[test]
+    fn the_grab_point_stays_under_the_finger_even_when_the_first_move_is_late() {
+        let (col, row) = (60.0, ROW_PX);
+        let start = r(0, 0, 6, 4);
+        let pressed = point(px(60.), px(50.)); // パネルの中の押した所
+        let first = pressed + point(px(80.), px(30.)); // 引き始めて最初に届いた所
+        let old_grab = first - point(px(0.), px(0.)); // 前の決まり: 最初の所 − 升の左上
+        for k in 0..40 {
+            let pos = first + point(px(k as f32 * 23.), px(k as f32 * 11.));
+            let now = target_for(start, false, pos, pressed, col, row);
+            let (gx, gy) = gap(now, pressed, pos, col, row);
+            assert!(gx <= col / 2. && gy <= row / 2., "押した所を覚えると升の半分まで: {gx},{gy}");
+            let before = target_for(start, false, pos, old_grab, col, row);
+            let (bx, _) = gap(before, pressed, pos, col, row);
+            if k > 4 {
+                assert!(bx >= 80. - col / 2., "前の決まりは最初に動いた分ずれる: {bx}");
+            }
+        }
     }
 
     #[test]

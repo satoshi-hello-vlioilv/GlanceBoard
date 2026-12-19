@@ -97,6 +97,33 @@ fn split(cx: &mut gpui::App) {
     change(cx, |p| p.view == View::Line, |p| p.split = Some("工程".into()));
 }
 
+/// ガントチャート: 重量の推移を、設備ごとのガントチャート（合金で色分け）にする。scale は目盛り（None は自動）。
+fn gantt(cx: &mut gpui::App, scale: Option<gb_core::time::Bucket>, edit: bool) {
+    use gb_core::board::View;
+    let Some(d) = state(cx).read(cx).data.clone() else { return };
+    let time = state(cx).read(cx).board.as_ref().and_then(|b| b.time_column.clone());
+    let id = change(
+        cx,
+        |p| p.view == View::Line,
+        |p| {
+            gb_ui::views::editor::gantt_defaults(p, &d, time.as_deref());
+            p.view = View::Gantt;
+            p.split = Some("合金".into());
+            p.bucket = scale;
+        },
+    );
+    if let Some(id) = id
+        && let Some(r) = state(cx).read(cx).board.as_ref().and_then(|b| b.panel(id)).and_then(|p| p.at)
+    {
+        state(cx).update(cx, |s, cx| {
+            s.place_panel(id, gb_core::layout::Rect { x: 0, w: 24, h: 13, ..r }, cx);
+            if edit {
+                s.set_editing(Some(id), cx);
+            }
+        });
+    }
+}
+
 /// クロス集計: 設備ごとでない方の横棒を 設備 × 合金 の表にして、組む欄を開く。
 fn cross(cx: &mut gpui::App) {
     use gb_core::board::View;
@@ -304,6 +331,10 @@ fn scenes() -> Vec<Scene> {
                 })
             }),
         ),
+        ("stack", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.set_scroll(true, cx)))),
+        ("gantt", true, Some(|_, cx| gantt(cx, None, true))),
+        ("ganttweek", true, Some(|_, cx| gantt(cx, Some(gb_core::time::Bucket::Week), false))),
+        ("gantthour", true, Some(|_, cx| gantt(cx, Some(gb_core::time::Bucket::Hour), false))),
         (
             "editor",
             true,

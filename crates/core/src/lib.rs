@@ -10,6 +10,7 @@ pub mod board;
 pub mod combine;
 pub mod eval;
 pub mod fmt;
+pub mod gantt;
 pub mod history;
 pub mod layout;
 pub mod load;

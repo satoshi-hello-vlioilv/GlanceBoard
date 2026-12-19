@@ -525,8 +525,11 @@ impl AppState {
 
     /// 列をパネルの受け口へ落とした。
     pub fn put_column(&mut self, id: u64, put: Slot, column: &str, cx: &mut Context<Self>) {
-        let Some(s) = self.data.as_ref().and_then(|d| d.stat(column)).cloned() else { return };
-        self.update_panel(id, cx, |p| slot::put(p, put, &s));
+        let Some(d) = self.data.as_ref() else { return };
+        let Some(s) = d.stat(column).cloned() else { return };
+        // 明細が今見せている列（決めていなければ左から）。列を足しても、見せていた列は残す
+        let shown: Vec<String> = d.table.columns.iter().take(gb_core::eval::TABLE_COLUMNS).map(|c| c.name.clone()).collect();
+        self.update_panel(id, cx, move |p| slot::put(p, put, &s, &shown));
         if let Some(t) = self.board.as_ref().and_then(|b| b.panel(id)).map(|p| p.title()) {
             self.say(format!("「{t}」にしました"), false, cx);
         }
@@ -588,6 +591,13 @@ impl AppState {
     }
 
     /// 見るページを変える。
+    /// 1 画面に収める（偽）・下へ積む（真）。
+    pub fn set_scroll(&mut self, scroll: bool, cx: &mut Context<Self>) {
+        if self.board.as_ref().is_some_and(|b| b.scroll != scroll) {
+            self.edit(cx, |b| b.scroll = scroll);
+        }
+    }
+
     pub fn set_page(&mut self, page: u16, cx: &mut Context<Self>) {
         if self.board.as_ref().is_none_or(|b| b.page == page) {
             return;

@@ -6,6 +6,7 @@
 pub mod charts;
 mod cross;
 pub mod editor;
+mod gantt;
 mod grid;
 mod link;
 mod pages;
@@ -198,6 +199,11 @@ pub struct MainView {
     live: Option<grid::Live>,
     /// 引いている最中の列（左の欄から）
     col_live: Option<grid::ColLive>,
+    /// 升の段の高さ（px。1 画面に収めるときは画面に合わせる）と、升の見えている高さ（描いた後に量る）
+    row_px: f32,
+    grid_h: std::rc::Rc<std::cell::Cell<f32>>,
+    /// 1 画面に収めようとして、収まらなかった（段が細かくなりすぎるので下へ積んでいる）
+    fit_failed: bool,
     /// 「＋ 絞る」の窓と、その字の欄（探す・下限・上限）
     picker: Option<picker::Picker>,
     /// 「＋ つなぐ」の窓
@@ -276,6 +282,9 @@ impl MainView {
             focus,
             live: None,
             col_live: None,
+            row_px: gb_core::layout::ROW_PX,
+            grid_h: Default::default(),
+            fit_failed: false,
             picker: None,
             linker: None,
             page_menu: None,
@@ -527,7 +536,7 @@ impl MainView {
                 // 引いて升の空いた所へ（パネルを作る）・パネルの受け口へ（組み直す）
                 .cursor_grab()
                 .on_drag(grid::ColumnDrag { name: s.name.clone().into() }, |d: &grid::ColumnDrag, _, _, cx| {
-                    cx.new(|_| panel::Ghost(Some(d.name.clone())))
+                    cx.new(|_| panel::Ghost::Label(d.name.clone()))
                 })
                 .child(kind_mark(s.kind))
                 .child(
