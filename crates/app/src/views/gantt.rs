@@ -10,14 +10,15 @@
 use super::charts;
 use super::cross::{faded, inks, legend};
 use super::panel::label_width;
-use crate::state::state;
+use crate::state::{Pan, state};
 use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::tip;
+use crate::widgets::{btn, tip};
 use gb_core::board::{Board, Panel};
 use gb_core::gantt::{Bar, Gantt};
 use gb_core::time::{self, Bucket};
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, FontWeight, div, relative};
+use gpui::{AnyElement, Div, FontWeight, div, px, relative};
+use std::rc::Rc;
 
 /// 1 段の高さ（px）。
 const LEVEL_H: f32 = 18.0;
@@ -48,15 +49,80 @@ fn ticks(b: Bucket, (lo, hi): (i64, i64)) -> Vec<i64> {
     v
 }
 
-/// 見せる範囲。目盛りを選んでいて、その単位がパネルの幅に入りきらないなら、終わりの側から入る分だけ（と、その単位の数）。
-pub fn visible(g: &Gantt, chosen: bool, track_w: f32) -> ((i64, i64), Option<usize>) {
+/// 見せる窓。選んだ目盛りがパネルの幅に入りきらないときは、その一部だけ（左右へ送って見る）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Window {
+    pub span: (i64, i64),
+    pub cut: Option<Cut>,
+}
+
+/// 入りきらないときの窓の位置。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cut {
+    /// 全期間の区切りの始まり
+    pub ticks: Rc<Vec<i64>>,
+    /// 窓の終わり（区切りの番号。この番号の区切りは含まない）
+    pub end: usize,
+    /// 窓に入る区切りの数
+    pub fit: usize,
+}
+
+impl Cut {
+    pub fn at_start(&self) -> bool {
+        self.end <= self.fit
+    }
+    pub fn at_end(&self) -> bool {
+        self.end >= self.ticks.len()
+    }
+    /// 「前へ・次へ」で送る区切りの数（窓の 3/4。1/4 を重ねて、どこから続くかを見失わない）。
+    pub fn page(&self) -> isize {
+        (self.fit * 3 / 4).max(1) as isize
+    }
+    /// 今の終わり（from）から by 区切り送った窓の終わり（Pan.end の値。最新の側に着いたら None）。
+    pub fn moved(&self, from: Option<i64>, by: isize) -> Option<i64> {
+        let i = end_index(&self.ticks, self.fit, from) as isize + by;
+        self.anchor(i.clamp(self.fit as isize, self.ticks.len() as isize) as usize)
+    }
+    /// 区切り i を真ん中にした窓の終わり（全体の帯を押したとき）。
+    pub fn centered(&self, i: usize) -> Option<i64> {
+        self.anchor((i + self.fit / 2).clamp(self.fit, self.ticks.len()))
+    }
+    fn anchor(&self, end: usize) -> Option<i64> {
+        self.ticks.get(end).copied()
+    }
+}
+
+/// 窓の終わりの時刻から、終わりの区切りの番号（入る数より前・全部より後にはしない）。
+fn end_index(ticks: &[i64], fit: usize, end: Option<i64>) -> usize {
+    end.map_or(ticks.len(), |t| ticks.partition_point(|&x| x < t)).clamp(fit.min(ticks.len()), ticks.len())
+}
+
+/// 見せる範囲。目盛りを選んでいて、その単位がパネルの幅に入りきらないなら、入る分だけの窓。
+/// 窓の終わりは end（None なら最新の側）。終わりを時刻で持つので、目盛りを替えても同じ辺りを見せ続ける。
+pub fn visible(g: &Gantt, chosen: bool, track_w: f32, end: Option<i64>) -> Window {
     let all = ticks(g.bucket, g.span);
     let fit = (track_w / UNIT_MIN).floor().max(1.0) as usize;
     if !chosen || all.len() <= fit {
-        return (g.span, None);
+        return Window { span: g.span, cut: None };
     }
-    let from = all[all.len() - fit];
-    ((from.max(g.span.0), g.span.1), Some(fit))
+    let end = end_index(&all, fit, end);
+    let span = (all[end - fit].max(g.span.0), all.get(end).copied().unwrap_or(g.span.1));
+    Window { span, cut: Some(Cut { ticks: Rc::new(all), end, fit }) }
+}
+
+/// 全体の帯の升の数（多すぎると 1 升が細すぎて押せない）。
+const STRIP_CELLS: usize = 120;
+
+/// 全体の帯の升ごとの棒の数（升は区切りを等分。棒が重なる升を数える）。
+fn density(g: &Gantt, ticks: &[i64], cells: usize) -> Vec<usize> {
+    let n = ticks.len().max(1);
+    let cell = |t: i64| ticks.partition_point(|&x| x <= t).saturating_sub(1) * cells / n;
+    let mut v = vec![0; cells];
+    for bar in g.lanes.iter().flat_map(|l| &l.bars) {
+        let (a, z) = (cell(bar.from), cell(bar.to.max(bar.from)).min(cells - 1));
+        v[a..=z].iter_mut().for_each(|n| *n += 1);
+    }
+    v
 }
 
 /// 棒の説明（指を乗せたとき）。
@@ -73,7 +139,8 @@ fn bar_tip(bar: &Bar, lane: &str, split: Option<(&str, String)>) -> String {
 }
 
 /// ガントチャート。width はパネルの外枠の幅（px）。
-pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: f32) -> AnyElement {
+/// pan は左右へ送った所（目盛りが入りきらないときだけ使う）。
+pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: f32, pan: Pan) -> AnyElement {
     if g.lanes.is_empty() {
         let why = if g.bad > 0 {
             format!("この期間には描ける棒がありません（終了が開始より前の行が {} 行）", g.bad)
@@ -89,7 +156,7 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
     let label_w = label_width(&names).min(width * 0.3);
     // パネルの中の余白（左右 16px・枠 1px）と、名前と軸の間
     let track_w = (width - 34.0 - label_w - 10.0).max(80.0);
-    let (span, cut) = visible(g, p.bucket.is_some(), track_w);
+    let Window { span, cut } = visible(g, p.bucket.is_some(), track_w, pan.end);
     let len = (span.1 - span.0).max(1) as f64;
     let frac = |t: i64| ((t - span.0) as f64 / len).clamp(0.0, 1.0) as f32;
     let all_ticks = ticks(g.bucket, span);
@@ -216,12 +283,6 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
     let track = div().flex_1().min_w_0().flex().flex_col().child(axis).child(div().relative().child(grid).children(lanes));
 
     let mut note = vec![];
-    if let Some(n) = cut {
-        note.push(format!(
-            "目盛りが細かいので、終わりの {n} {}を見せています（全部は期間を短くするか、目盛りを粗く）",
-            g.bucket.scale_label()
-        ));
-    }
     if g.rest_lanes > 0 {
         note.push(format!("棒の多い {} 行（ほか {} 行は省いた）", g.lanes.len(), g.rest_lanes));
     }
@@ -236,16 +297,152 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
     }
     let foot: Option<Div> =
         (!note.is_empty()).then(|| div().pt(u(6.)).text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(note.join(" · ")));
+    let body = div().id(("gantt-body", p.id)).flex().gap(u(10.)).child(lane_names).child(track);
     div()
         .flex()
         .flex_col()
         .size_full()
         .when(!g.keys.is_empty(), |d| d.child(legend(p, &g.keys, &colors, None, b)))
-        .child(
-            div().id(("gantt", p.id)).flex_1().min_h_0().overflow_y_scroll().child(div().flex().gap(u(10.)).child(lane_names).child(track)),
-        )
+        .children(cut.as_ref().map(|k| nav(p.id, g, k, span, label_w).on_scroll(wheel(p.id, k, unit))))
+        .child(div().id(("gantt", p.id)).flex_1().min_h_0().overflow_y_scroll().child(match &cut {
+            // 送れるときは、横のホイールで送る（縦のホイールは行を送る。中の物が先に受ける）
+            Some(k) => body.on_scroll(wheel(p.id, k, unit)),
+            None => body,
+        }))
         .children(foot)
         .into_any_element()
+}
+
+/// 左右へ送る帯: 「◀ 前へ・次へ ▶」と見ている所の字・「最新へ」、その下に全期間の帯（棒の多さと、今見ている所の枠）。
+/// 全期間のどこを見ているかが一目で分かり（見失わない）、帯を押せばそこへ飛ぶ（送る回数を数えない）。
+fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Stateful<Div> {
+    let t = &k.ticks;
+    let (first, last) = (t[k.end - k.fit], t[k.end - 1]);
+    let go = |key: &'static str, label: &'static str, off: bool, by: isize, hint: &'static str| {
+        let k = k.clone();
+        btn((key, id), label).h(u(24.)).text_size(u(fs::SM)).tooltip(tip(hint)).when(off, |d| d.opacity(0.4).cursor_default()).when(
+            !off,
+            |d| {
+                d.on_click(move |_, _, cx| {
+                    let s = state(cx);
+                    let from = s.read(cx).pans.get(&id).copied().unwrap_or_default().end;
+                    let end = k.moved(from, by);
+                    s.update(cx, |s, cx| s.set_pan(id, Pan { end, rest: 0.0 }, cx));
+                })
+            },
+        )
+    };
+    let page = k.page();
+    let row = div()
+        .flex()
+        .items_center()
+        .gap(u(6.))
+        .child(go("gprev", "◀ 前へ", k.at_start(), -page, "前（古い側）へ送る"))
+        .child(go("gnext", "次へ ▶", k.at_end(), page, "次（新しい側）へ送る"))
+        .child(
+            div()
+                .pl(u(4.))
+                .text_size(u(fs::SM))
+                .text_color(c(pal::TXT))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .child(format!("{} 〜 {}", g.bucket.label_of(first), g.bucket.label_of(last))),
+        )
+        .child(
+            div()
+                .text_size(u(fs::XS))
+                .text_color(c(pal::FAINT))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .min_w_0()
+                .flex_1()
+                .child(format!(
+                    "{}分を表示（全 {}）· 横のホイール・Shift＋ホイールでも送れます",
+                    time::span_words(span.1 - span.0),
+                    time::span_words(g.span.1 - g.span.0)
+                )),
+        )
+        .when(!k.at_end(), |d| d.child(go("glatest", "最新へ ⇥", false, t.len() as isize, "いちばん新しい所へ戻る")));
+    // 全期間の帯
+    let cells = t.len().min(STRIP_CELLS);
+    let dense = density(g, t, cells);
+    let top = dense.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let n = t.len() as f32;
+    let strip = div()
+        .relative()
+        .flex_1()
+        .h(u(18.))
+        .rounded(u(4.))
+        .bg(c(pal::LINE2))
+        .flex()
+        .items_end()
+        .overflow_hidden()
+        .children(dense.iter().enumerate().map(|(j, &d)| {
+            let mid = (j * t.len() + t.len() / 2) / cells;
+            let k = k.clone();
+            div()
+                .id(("gcell", id * 1000 + j as u64))
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_end()
+                .cursor_pointer()
+                .hover(|s| s.bg(alpha(pal::ACC, 0.10)))
+                .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_pan(id, Pan { end: k.centered(mid), rest: 0.0 }, cx)))
+                .child(div().w_full().h(relative(d as f32 / top)).bg(alpha(pal::DATA, 0.35)))
+        }))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative((k.end - k.fit) as f32 / n))
+                .w(relative(k.fit as f32 / n))
+                .min_w(u(3.))
+                .rounded(u(4.))
+                .border_2()
+                .border_color(c(pal::ACC))
+                .bg(alpha(pal::ACC, 0.10)),
+        );
+    div().id(("gnav", id)).flex().flex_col().gap(u(4.)).pb(u(6.)).child(row).child(
+        div()
+            .flex()
+            .gap(u(10.))
+            .items_center()
+            .child(div().flex_none().w(u(label_w)).text_size(u(fs::XS)).text_color(c(pal::FAINT)).child("全期間"))
+            .child(strip.id(("gstrip", id)).tooltip(tip("全期間の棒の多さ。押した所へ飛びます（枠が今見ている所）"))),
+    )
+}
+
+/// 横のホイール（板なら横へなでる・Shift＋ホイール）で窓を送る。unit は区切り 1 つの幅（px）。
+/// 少しずつ動く板でも送れるよう、区切りに満たない分は貯めておく。縦だけのホイールは行を送るので受けない。
+fn wheel(id: u64, k: &Cut, unit: f32) -> impl Fn(&gpui::ScrollEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let k = k.clone();
+    move |e, _, cx| {
+        let d = e.delta.pixel_delta(px(unit));
+        let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+        let along = if dx.abs() > dy.abs() {
+            dx
+        } else if e.modifiers.shift {
+            dy
+        } else {
+            return;
+        };
+        cx.stop_propagation();
+        let s = state(cx);
+        let pan = s.read(cx).pans.get(&id).copied().unwrap_or_default();
+        // 指（中身）を左へ動かす・ホイールを下へ回すと、新しい側へ
+        let (by, rest) = step(pan.rest - along, unit);
+        let end = if by == 0 { pan.end } else { k.moved(pan.end, by) };
+        s.update(cx, |s, cx| s.set_pan(id, Pan { end, rest }, cx));
+    }
+}
+
+/// 貯めた px を区切りの数と残りに分ける。
+fn step(total: f32, unit: f32) -> (isize, f32) {
+    let by = (total / unit.max(1.0)).trunc();
+    (by as isize, total - by * unit.max(1.0))
 }
 
 #[cfg(test)]
@@ -271,21 +468,70 @@ mod tests {
         }
     }
 
-    /// 選んだ目盛りが幅に入るなら全部。入らなければ、終わりの側から入る分だけ（読めない細さにしない）。
+    /// 選んだ目盛りが幅に入るなら全部。入らなければ、入る分だけの窓（初めは最新の側。読めない細さにしない）。
     #[test]
     fn a_fine_scale_shows_the_latest_part_that_fits() {
         let day = g(Bucket::Day, 30);
-        assert_eq!(visible(&day, true, 800.0), (day.span, None), "30 日 × 14px = 420px は 800px に入る");
+        assert_eq!(visible(&day, true, 800.0, None), Window { span: day.span, cut: None }, "30 日 × 14px = 420px は 800px に入る");
         let hour = g(Bucket::Hour, 30);
-        let (span, cut) = visible(&hour, true, 700.0);
-        assert_eq!(cut, Some(50));
-        assert_eq!(span.1, hour.span.1, "終わりはそのまま");
-        assert_eq!(span.1 - span.0, 50 * HOUR);
-        assert_eq!(visible(&hour, false, 700.0).1, None, "自動の目盛りは切らない");
+        let w = visible(&hour, true, 700.0, None);
+        let k = w.cut.clone().unwrap();
+        assert_eq!((k.fit, k.end, k.ticks.len()), (50, 720, 720));
+        assert_eq!(w.span.1, hour.span.1, "終わりはそのまま");
+        assert_eq!(w.span.1 - w.span.0, 50 * HOUR);
+        assert!(k.at_end() && !k.at_start());
+        assert_eq!(visible(&hour, false, 700.0, None).cut, None, "自動の目盛りは切らない");
         // どの目盛りも、区切りは範囲の中で順に並ぶ
         for b in Bucket::ALL {
             let t = ticks(b, g(b, 400).span);
             assert!(!t.is_empty() && t.windows(2).all(|w| w[0] < w[1]), "{b:?}");
         }
+    }
+
+    /// 左右へ送る: 前へ・次へは窓の 3/4（1/4 を重ねる）。端より先へは行かない。最新に着いたら「最新の側」に戻る。
+    /// 終わりを時刻で持つので、目盛りを替えても同じ辺りを見せる。
+    #[test]
+    fn paging_moves_by_most_of_a_window_and_stops_at_the_ends() {
+        let hour = g(Bucket::Hour, 30);
+        let k = visible(&hour, true, 700.0, None).cut.unwrap();
+        assert_eq!(k.page(), 37);
+        // 前へ 2 回
+        let back = k.moved(k.moved(None, -k.page()), -k.page());
+        let w = visible(&hour, true, 700.0, back);
+        let k2 = w.cut.clone().unwrap();
+        assert_eq!(k2.end, 720 - 74);
+        assert_eq!(w.span, (hour.span.0 + (720 - 74 - 50) * HOUR, hour.span.0 + (720 - 74) * HOUR));
+        // 前の窓と 1/4 は重なる（どこから続くかが分かる）
+        let prev = visible(&hour, true, 700.0, k.moved(None, -k.page())).span;
+        assert!(prev.0 < w.span.1 && w.span.1 - prev.0 == 13 * HOUR);
+        // 端: 古い側はそれ以上行かない。新しい側の端は None（最新の側 = 読み直して増えた分にもついていく）
+        let far = k.moved(None, -10_000);
+        assert!(visible(&hour, true, 700.0, far).cut.unwrap().at_start());
+        assert_eq!(k.moved(back, 10_000), None);
+        // 帯を押した所が真ん中になる
+        let mid = visible(&hour, true, 700.0, k.centered(100)).cut.unwrap();
+        assert_eq!(mid.end - mid.fit / 2, 100);
+        // 目盛りを 8 時間に替えても、窓の終わりは同じ時刻の辺り（その区切りの終わりまで）
+        let s8 = visible(&g(Bucket::Shift8, 30), true, 300.0, back);
+        assert!(s8.cut.is_some());
+        assert!((0..8 * HOUR).contains(&(s8.span.1 - w.span.1)), "{:?} {:?}", s8.span, w.span);
+    }
+
+    /// ホイールの端数は貯め、区切り 1 つ分ごとに送る（小刻みな板でも送れる）。全期間の帯は棒の多さを升ごとに数える。
+    #[test]
+    fn small_wheel_steps_add_up_and_the_strip_counts_bars() {
+        assert_eq!(step(5.0, 14.0), (0, 5.0));
+        assert_eq!(step(-30.0, 14.0), (-2, -2.0));
+        let (by, rest) = step(5.0 + 5.0 + 5.0, 14.0);
+        assert_eq!((by, rest), (1, 1.0));
+        let mut x = g(Bucket::Day, 10);
+        let a = x.span.0;
+        x.lanes[0].bars = vec![
+            Bar { from: a, to: a + 2 * DAY, open: false, level: 0, color: 0, label: None },
+            Bar { from: a + DAY, to: a + DAY + HOUR, open: false, level: 1, color: 0, label: None },
+        ];
+        let t = ticks(Bucket::Day, x.span);
+        assert_eq!(density(&x, &t, 10), vec![1, 2, 1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(density(&x, &t, 5), vec![2, 1, 0, 0, 0]);
     }
 }

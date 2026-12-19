@@ -98,9 +98,9 @@ fn split(cx: &mut gpui::App) {
 }
 
 /// ガントチャート: 重量の推移を、設備ごとのガントチャート（合金で色分け）にする。scale は目盛り（None は自動）。
-fn gantt(cx: &mut gpui::App, scale: Option<gb_core::time::Bucket>, edit: bool) {
+fn gantt(cx: &mut gpui::App, scale: Option<gb_core::time::Bucket>, edit: bool) -> Option<u64> {
     use gb_core::board::View;
-    let Some(d) = state(cx).read(cx).data.clone() else { return };
+    let d = state(cx).read(cx).data.clone()?;
     let time = state(cx).read(cx).board.as_ref().and_then(|b| b.time_column.clone());
     let id = change(
         cx,
@@ -121,6 +121,17 @@ fn gantt(cx: &mut gpui::App, scale: Option<gb_core::time::Bucket>, edit: bool) {
                 s.set_editing(Some(id), cx);
             }
         });
+    }
+    id
+}
+
+/// 時刻の目盛りのガントを、古い側へ 2 日ほど送った所（左右へ送る帯と「最新へ」が出る）。
+fn gantt_back(cx: &mut gpui::App) {
+    let id = gantt(cx, Some(gb_core::time::Bucket::Hour), false);
+    let latest = state(cx).read(cx).data.as_ref().and_then(|d| d.stat("開始日時")).and_then(|s| s.max).map(|m| m as i64);
+    if let (Some(id), Some(t)) = (id, latest) {
+        let end = Some(t - 2 * gb_core::time::DAY);
+        state(cx).update(cx, |s, cx| s.set_pan(id, gb_ui::state::Pan { end, rest: 0.0 }, cx));
     }
 }
 
@@ -332,9 +343,10 @@ fn scenes() -> Vec<Scene> {
             }),
         ),
         ("stack", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.set_scroll(true, cx)))),
-        ("gantt", true, Some(|_, cx| gantt(cx, None, true))),
-        ("ganttweek", true, Some(|_, cx| gantt(cx, Some(gb_core::time::Bucket::Week), false))),
-        ("gantthour", true, Some(|_, cx| gantt(cx, Some(gb_core::time::Bucket::Hour), false))),
+        ("gantt", true, Some(|_, cx| _ = gantt(cx, None, true))),
+        ("ganttweek", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Week), false))),
+        ("gantthour", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Hour), false))),
+        ("ganttback", true, Some(|_, cx| gantt_back(cx))),
         (
             "editor",
             true,

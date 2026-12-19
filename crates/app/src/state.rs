@@ -106,12 +106,23 @@ pub struct AppState {
     pub note: Option<Note>,
     /// ボードの変更の歴史（元に戻す・やり直す。開いているボードの間だけ）
     history: History,
+    /// ガントを左右へ送った所（パネルごと）。見方なのでボードには入れない（元に戻すの歴史にも、保存にも）
+    pub pans: HashMap<u64, Pan>,
     /// 数え直しの番号（古い答えを捨てる）
     eval_gen: u64,
     /// 前に数えた答え（その時の表と組で。表が替わったら使わない）
     memo: Option<(Arc<Table>, Arc<eval::Memo>)>,
     load_gen: u64,
     _watch: Task<()>,
+}
+
+/// ガントの見ている所。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pan {
+    /// 見ている窓の終わりの時刻（ミリ秒）。None は最新の側（読み直して増えた分にもついていく）
+    pub end: Option<i64>,
+    /// ホイールで送り切れなかった端数（px）。小刻みに動く板でも送れるように貯める
+    pub rest: f32,
 }
 
 #[derive(Clone)]
@@ -217,6 +228,7 @@ impl AppState {
             editing: None,
             note: None,
             history: History::default(),
+            pans: HashMap::new(),
             eval_gen: 0,
             memo: None,
             load_gen: 0,
@@ -590,7 +602,14 @@ impl AppState {
         self.post(Note { text, bad: false, act: Some(NoteAct::Undo), at: Instant::now() }, cx);
     }
 
-    /// 見るページを変える。
+    /// ガントの見ている所を変える（見方だけ。数え直さない）。
+    pub fn set_pan(&mut self, id: u64, pan: Pan, cx: &mut Context<Self>) {
+        if self.pans.get(&id).copied().unwrap_or_default() != pan {
+            self.pans.insert(id, pan);
+            cx.notify();
+        }
+    }
+
     /// 1 画面に収める（偽）・下へ積む（真）。
     pub fn set_scroll(&mut self, scroll: bool, cx: &mut Context<Self>) {
         if self.board.as_ref().is_some_and(|b| b.scroll != scroll) {
@@ -598,6 +617,7 @@ impl AppState {
         }
     }
 
+    /// 見るページを変える。
     pub fn set_page(&mut self, page: u16, cx: &mut Context<Self>) {
         if self.board.as_ref().is_none_or(|b| b.page == page) {
             return;
