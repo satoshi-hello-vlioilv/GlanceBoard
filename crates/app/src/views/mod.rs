@@ -71,7 +71,8 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// 元に戻す・やり直すの 2 つのボタン。説明に「何が戻るか」を書き、戻せる物が無いときは淡くする。
-fn history_buttons(cx: &App) -> impl IntoElement + use<> {
+/// compact: 狭い窓では印だけ（何を戻すかは吹き出し）。
+fn history_buttons(cx: &App, compact: bool) -> impl IntoElement + use<> {
     // 字のついたボタン（↶ だけでは何のボタンか思い出させる。隣の「↻ 読み直す」と同じ形で、見つけやすく押しやすく。v0.6.1 R2）。
     // 戻せる物が無いときは淡く（押しても何も起きないことが先に見える）
     let s = state(cx).read(cx);
@@ -83,7 +84,7 @@ fn history_buttons(cx: &App) -> impl IntoElement + use<> {
                f: fn(&mut AppState, &mut Context<AppState>)| {
         let on = what.is_some();
         let words = what.map_or(format!("{verb}変更はありません"), |w| format!("{verb}: {w}（{keys}）"));
-        btn_quiet(id, labeled(label.0, label.1, pal::SUB))
+        btn_quiet(id, labeled(label.0, if compact { "" } else { label.1 }, pal::SUB))
             .h(u(30.))
             .px(u(8.))
             .when(!on, |b| b.opacity(0.4).cursor_default())
@@ -137,6 +138,8 @@ fn open_dropped(paths: &ExternalPaths, cx: &mut App) {
 const SIDE_W: f32 = 252.0;
 /// 畳んだ左の欄（列の印だけを縦に並べる。引いて使うのは同じ）
 const SIDE_RAIL: f32 = 48.0;
+/// 狭い窓で組む欄を開いて、自動で細くした左の欄（印と名前。名前が無いと、どの列を引くのか分からない）
+const SIDE_NAMED: f32 = 148.0;
 const PAD: f32 = 20.0;
 
 /// 列の控えの言葉（データの欄）。
@@ -225,6 +228,10 @@ pub struct MainView {
     side_now: bool,
     /// 組む欄を開いている間に、畳まれた左の欄を人が開いた（その間は自動で畳まない）
     side_kept: bool,
+    /// 押して選んだ列（その行の下に、パネルにする・絞るを出す）
+    col_open: Option<usize>,
+    /// 窓が狭い（論理 1500px 未満）。絞り込みの帯の言葉を短くし、2 段に折り返さない
+    narrow: bool,
     /// 「＋ 絞る」の窓と、その字の欄（探す・下限・上限）
     picker: Option<picker::Picker>,
     /// 「＋ つなぐ」の窓
@@ -313,6 +320,8 @@ impl MainView {
             side_open: true,
             side_now: true,
             side_kept: false,
+            col_open: None,
+            narrow: false,
             picker: None,
             linker: None,
             page_menu: None,
@@ -326,7 +335,14 @@ impl MainView {
         }
     }
 
-    fn topbar(&self, busy: Option<&str>, computing: bool, d: &Data, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn topbar(
+        &self,
+        busy: Option<&str>,
+        computing: bool,
+        d: &Data,
+        note: Option<Note>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let multi = d.info.tables.len() > 1;
         let source = div()
             .id("source")
@@ -403,9 +419,11 @@ impl MainView {
             .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(crate::VERSION_LABEL))
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)).mx(u(4.)))
             .child(source)
-            .child(div().flex_1())
-            .child(div().text_size(u(fs::SM)).child(status))
-            .child(history_buttons(cx))
+            // 知らせは上の帯の空いた所に出す（図の上に重ねない。v0.10.0 の 8 回目の評価）
+            // 知らせが出ている間は、読み込みの時刻（急がない状態）を引っ込めて、知らせに場所を譲る
+            .when(note.is_none(), |d| d.child(div().flex_1()).child(div().text_size(u(fs::SM)).child(status)))
+            .children(note.map(|n| div().flex_1().min_w_0().flex().justify_center().px(u(8.)).child(Self::note_pill(n))))
+            .child(history_buttons(cx, self.narrow))
             // たまにしか使わないファイルの操作は、枠の無い印だけにして、毎日使う物（期間・絞る・パネルを足す）より軽く見せる
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)).mx(u(2.)))
             .child(
@@ -517,12 +535,17 @@ impl MainView {
             .bg(c(pal::PANE))
             .border_b_1()
             .border_color(c(pal::LINE))
-            .child(
+            .child({
+                let column = b.time_column.clone().unwrap_or_else(|| "日時の列なし".into());
+                // 狭い窓では「期間」だけにして、どの日時の列で数えるかは吹き出しで（帯を 2 段にしない）
                 div()
+                    .id("period-label")
                     .text_size(u(fs::SM))
                     .text_color(c(pal::SUB))
-                    .child(format!("期間（{}）", b.time_column.clone().unwrap_or_else(|| "日時の列なし".into()))),
-            )
+                    .whitespace_nowrap()
+                    .tooltip(tip(format!("期間は「{column}」の日時で数えます（左の欄の日時の列で替えられます）")))
+                    .child(if self.narrow { "期間".to_string() } else { format!("期間（{column}）") })
+            })
             .child(if b.time_column.is_some() { periods.into_any_element() } else { div().into_any_element() })
             .children(range)
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)))
@@ -557,6 +580,7 @@ impl MainView {
             let is_axis = b.time_column.as_deref() == Some(s.name.as_str());
             let add_name = s.name.clone();
             let filter_name = s.name.clone();
+            let open = self.col_open == Some(i);
             let axis = (s.kind == Kind::Time).then(|| {
                 if is_axis {
                     chip(("axis", i), "基準の日時", Tone::Ok).tooltip(tip("期間と推移は、この列の日時で数えます"))
@@ -580,25 +604,31 @@ impl MainView {
                 .items_center()
                 .gap(u(8.))
                 .min_h(u(44.))
-                .px(u(8.))
+                .pl(u(8.))
+                .pr(u(24.))
                 .py(u(4.))
                 .rounded(u(8.))
-                .hover(|s| s.bg(c(pal::SURFACE)))
+                .when(!open, |d| d.hover(|s| s.bg(c(pal::SURFACE))))
                 // 引いて升の空いた所へ（パネルを作る）・パネルの受け口へ（組み直す）
                 .cursor_grab()
                 .on_drag(grid::ColumnDrag { name: s.name.clone().into() }, |d: &grid::ColumnDrag, at, _, cx| {
                     cx.new(|_| panel::Ghost::Label(d.name.clone(), at))
                 })
-                // 2 度押すと、その列のパネルを足す（引くのが苦手でも作れる）
+                // 押すと、その行の下に「パネルにする・絞る」を出す（押して何も起きない行にしない）。2 度押すとパネルを足す
                 .on_click({
                     let n = s.name.clone();
-                    move |e: &ClickEvent, _, cx| {
+                    cx.listener(move |me, e: &ClickEvent, _, cx| {
                         if e.click_count() >= 2 {
+                            me.col_open = None;
                             let n = n.clone();
                             state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                        } else {
+                            me.col_open = if me.col_open == Some(i) { None } else { Some(i) };
                         }
-                    }
+                        cx.notify();
+                    })
                 })
+                .when(open, |d| d.bg(c(pal::ACC_SOFT)))
                 .child(kind_mark(s.kind))
                 .child(
                     div()
@@ -616,34 +646,88 @@ impl MainView {
                                 .text_ellipsis()
                                 .child(column_note(s)),
                         )
-                        .children(axis.map(|a| div().pt(u(4.)).child(a))),
-                )
-                // 絞る・足すの印は、指を乗せた行だけに重ねて出す（12 列で 24 個並ぶと列の名前より目を引き、
-                // 日時の範囲などの言葉を切っていた。行は引けば作れ、押せる事は吹き出しで分かる）
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(u(4.))
-                        .flex()
-                        .items_center()
-                        .pl(u(6.))
-                        .bg(c(pal::SURFACE))
-                        .opacity(0.)
-                        .group_hover("col", |s| s.opacity(1.))
-                        .child(
-                            btn_icon(("filter-col", i), Ico::Filter)
-                                .tooltip(tip(format!("「{}」の値や範囲でボードを絞る", s.name)))
-                                .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
-                                    me.open_picker_at(Some(filter_name.clone()), Some(e.position()), cx)
-                                })),
-                        )
-                        .child(btn_icon(("add-col", i), Ico::Plus).tooltip(tip(add_words(s))).on_click(move |_, _, cx| {
-                            let n = add_name.clone();
-                            state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                        .children(axis.map(|a| div().pt(u(4.)).child(a)))
+                        .children(open.then(|| {
+                            let add = s.name.clone();
+                            let filter = s.name.clone();
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(u(6.))
+                                .pt(u(6.))
+                                .pb(u(2.))
+                                .child(
+                                    btn(("col-add", i), labeled(Ico::Plus, "パネルにする", pal::ACC))
+                                        .text_size(u(fs::SM))
+                                        .tooltip(tip(add_words(s)))
+                                        .on_click(cx.listener(move |me, _, _, cx| {
+                                            me.col_open = None;
+                                            let n = add.clone();
+                                            state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                                        })),
+                                )
+                                .child(
+                                    btn(("col-filter", i), labeled(Ico::Filter, "絞る", pal::SUB))
+                                        .text_size(u(fs::SM))
+                                        .tooltip(tip(format!("「{}」の値や範囲でボードを絞る", s.name)))
+                                        .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
+                                            me.col_open = None;
+                                            me.open_picker_at(Some(filter.clone()), Some(e.position()), cx)
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(u(fs::XS))
+                                        .text_color(c(pal::FAINT))
+                                        .child("ボードへ引くと好きな所に作れ、パネルへ落とすと組み直せます"),
+                                )
                         })),
                 )
+                // 引ける事を、指を乗せる前から薄い印で見せる（乗せると、絞る・足すの印に替わる）
+                .when(!open, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(u(8.))
+                            .flex()
+                            .items_center()
+                            .opacity(0.35)
+                            .group_hover("col", |s| s.opacity(0.))
+                            .child(icon(Ico::Grip, 14.).text_color(c(pal::FAINT))),
+                    )
+                })
+                // 絞る・足すの印は、指を乗せた行だけに重ねて出す（12 列で 24 個並ぶと列の名前より目を引き、
+                // 日時の範囲などの言葉を切っていた。行は引けば作れ、押せる事は吹き出しで分かる）
+                .when(!open, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(u(4.))
+                            .flex()
+                            .items_center()
+                            .pl(u(6.))
+                            .bg(c(pal::SURFACE))
+                            .opacity(0.)
+                            .group_hover("col", |s| s.opacity(1.))
+                            .child(
+                                btn_icon(("filter-col", i), Ico::Filter)
+                                    .tooltip(tip(format!("「{}」の値や範囲でボードを絞る", s.name)))
+                                    .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
+                                        me.open_picker_at(Some(filter_name.clone()), Some(e.position()), cx)
+                                    })),
+                            )
+                            .child(btn_icon(("add-col", i), Ico::Plus).tooltip(tip(add_words(s))).on_click(move |_, _, cx| {
+                                let n = add_name.clone();
+                                state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                            })),
+                    )
+                })
         }
     }
 
@@ -696,18 +780,27 @@ impl MainView {
     }
 
     fn side_w(&self) -> f32 {
-        if self.side_now { SIDE_W } else { SIDE_RAIL }
+        if self.side_now {
+            SIDE_W
+        } else if self.side_open {
+            SIDE_NAMED
+        } else {
+            SIDE_RAIL
+        }
     }
 
     /// 畳んだ左の欄: 開く印と、列の印だけ（名前は指を乗せると出る。引いて作る・組み直すのは開いているときと同じ）。
+    /// 自動で細くしたとき（開いていたのを、組む欄のために細くした）は、印の横に名前も出す。
     fn side_rail(&self, d: &Data, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let named = self.side_open;
         let marks = d.stats.iter().enumerate().map(|(i, s)| {
             div()
                 .id(("rail-col", i))
                 .flex()
                 .items_center()
-                .justify_center()
-                .size(u(32.))
+                .gap(u(6.))
+                .when(named, |d| d.w_full().px(u(6.)).h(u(32.)))
+                .when(!named, |d| d.justify_center().size(u(32.)))
                 .rounded(u(8.))
                 .hover(|st| st.bg(c(pal::SURFACE)))
                 .cursor_grab()
@@ -716,6 +809,11 @@ impl MainView {
                     cx.new(|_| panel::Ghost::Label(d.name.clone(), at))
                 })
                 .child(kind_mark(s.kind))
+                .when(named, |d| {
+                    d.child(
+                        div().min_w_0().text_size(u(fs::SM)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(s.name.clone()),
+                    )
+                })
         });
         div()
             .id("rail")
@@ -723,7 +821,8 @@ impl MainView {
             .flex_col()
             .items_center()
             .gap(u(2.))
-            .w(u(SIDE_RAIL))
+            .when(named, |d| d.px(u(6.)))
+            .w(u(self.side_w()))
             .flex_none()
             .h_full()
             .pt(u(10.))
@@ -735,7 +834,19 @@ impl MainView {
                 me.side_kept = true;
                 cx.notify();
             })))
-            .child(div().id("rail-cols").flex().flex_col().items_center().gap(u(2.)).flex_1().min_h_0().overflow_y_scroll().children(marks))
+            .child(
+                div()
+                    .id("rail-cols")
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(u(2.))
+                    .when(named, |d| d.w_full())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(marks),
+            )
             .into_any_element()
     }
 
@@ -819,6 +930,8 @@ impl MainView {
                         },
                     ))),
             )
+            // 列で何ができるかを、見出しのすぐ下に 1 行で（押す・引く。見つけてもらえない操作を作らない）
+            .child(div().px(u(16.)).pb(u(6.)).text_size(u(fs::XS)).text_color(c(pal::FAINT)).child("押して選ぶ · 右へ引いて好きな所に置く"))
             .children(links)
             .child(div().id("columns").flex_1().min_h_0().overflow_y_scroll().px(u(8.)).children(items))
             .children(
@@ -838,6 +951,72 @@ impl MainView {
                 ),
             )
             .into_any_element()
+    }
+
+    /// 上の帯の中の知らせ。現れるときだけ色を濃くして目を引き、すぐ落ち着いた色に戻す（読む間は邪魔をしない）。
+    fn note_pill(n: Note) -> impl IntoElement {
+        let (soft, line, ink) = if n.bad {
+            (pal::BAD_SOFT, pal::BAD_LINE, pal::BAD)
+        } else if n.warn {
+            (pal::PICK_SOFT, pal::PICK_LINE, pal::PICK_INK)
+        } else {
+            (pal::ACC_SOFT, pal::ACC_LINE, pal::ACC)
+        };
+        let full = n.text.clone();
+        let key = gpui::SharedString::from(format!("note-{:?}", n.at));
+        div()
+            .id(key.clone())
+            .flex()
+            .items_center()
+            .gap(u(10.))
+            .min_w_0()
+            .max_w(u(760.))
+            .min_h(u(34.))
+            .max_h(u(46.))
+            .py(u(3.))
+            .pl(u(12.))
+            .pr(u(8.))
+            .rounded(u(8.))
+            .border_1()
+            .border_color(c(line))
+            .bg(c(soft))
+            .text_size(u(fs::MD))
+            .tooltip(tip(full))
+            .child(icon(if n.bad || n.warn { Ico::Warn } else { Ico::Check }, 14.).text_color(c(ink)))
+            // 狭い窓でも読めるよう 2 行まで折り返す（全文は吹き出しにも）
+            .child(div().min_w_0().overflow_hidden().line_clamp(2).line_height(u(18.)).child(n.text.clone()))
+            .when_some(n.act, |d, act| {
+                d.child(
+                    div()
+                        .id("note-act")
+                        .flex_none()
+                        .px(u(8.))
+                        .py(u(3.))
+                        .rounded(u(6.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(ink))
+                        .hover(|s| s.bg(c(pal::PANE)))
+                        .cursor_pointer()
+                        .child(act.label())
+                        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.note_act(act, cx))),
+                )
+            })
+            .child(
+                div()
+                    .id("note-x")
+                    .flex_none()
+                    .p(u(4.))
+                    .rounded(u(6.))
+                    .hover(|s| s.bg(c(pal::PANE)))
+                    .cursor_pointer()
+                    .child(icon(Ico::Close, 12.).text_color(c(pal::FAINT)))
+                    .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.dismiss_note(cx))),
+            )
+            .with_animation(key, gpui::Animation::new(std::time::Duration::from_millis(900)), move |d, t| {
+                // 初めは濃い色、だんだん落ち着いた色へ
+                let k = (1.0 - t).powi(2);
+                d.bg(gpui::Rgba::from(c(soft)).blend(gpui::Rgba { a: 0.45 * k, ..gpui::Rgba::from(c(line)) }))
+            })
     }
 
     fn note(&self, n: Option<Note>) -> Option<impl IntoElement + use<>> {
@@ -944,8 +1123,7 @@ impl Render for MainView {
             let v = editing.and_then(|id| b.panel(id)).map(|p| p.title.clone()).unwrap_or_default();
             self.title.update(cx, |i, cx| i.set_value(v, window, cx));
         }
-        let note = self.note(note).map(|n| n.into_any_element());
-        let topbar = self.topbar(busy.as_deref(), computing, &d, cx);
+        let topbar = self.topbar(busy.as_deref(), computing, &d, note, cx);
         let ed = editing.and_then(|id| b.panel(id)).map(|p| editor::editor(p, &d, &b, &self.title));
         let menu = self.tables_open.then(|| self.tables_menu(&d, cx));
         if std::mem::take(&mut self.pending_clear) {
@@ -972,6 +1150,7 @@ impl Render for MainView {
         let page_menu = self.page_menu_view(&b, cx);
         let linker = self.linker_view(&d, &b, cx);
         self.update_fit(&b, cx);
+        self.narrow = f32::from(window.viewport_size().width) < 1500.0;
         let filterbar = self.filterbar(&b, out.as_deref(), cx);
         // 狭い窓（論理 1500px 未満）で組む欄を開いている間は、左の欄を畳む（升が 4 列のまま押し縮められ、中身が読めなくなる）
         if ed.is_none() {
@@ -1001,6 +1180,5 @@ impl Render for MainView {
             .children(picker)
             .children(page_menu)
             .children(linker)
-            .children(note)
     }
 }

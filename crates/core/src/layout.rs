@@ -28,6 +28,11 @@ impl Rect {
         self.y + self.h
     }
 
+    /// o を丸ごと含む。
+    pub fn covers(&self, o: &Rect) -> bool {
+        self.x <= o.x && o.x + o.w <= self.x + self.w && self.y <= o.y && o.bottom() <= self.bottom()
+    }
+
     pub fn overlaps(&self, o: &Rect) -> bool {
         self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.bottom() && o.y < self.bottom()
     }
@@ -40,8 +45,9 @@ impl Rect {
 }
 
 /// 1 画面に収めるときの、段の高さの下限と上限（px）。下限より細かくなるなら収めず、下へ積む（字が読めない高さにしない）。
+/// 上限は「パネルが少ないページでも画面を埋める」ための広い値（収める型で下に空きを残さない）。1 段だけの極端な形だけを抑える
 pub const FIT_MIN: f32 = 26.0;
-pub const FIT_MAX: f32 = ROW_PX * 3.0;
+pub const FIT_MAX: f32 = ROW_PX * 8.0;
 
 /// 1 画面に収める段の高さ（px）。高さ height の所へ depth 段を入れる。下限より細かくなるなら None（下へ積む）。
 pub fn fit_row(height: f32, depth: u16) -> Option<f32> {
@@ -106,12 +112,14 @@ pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Ve
     // 押された物は、そのまま入る上の空きへ移す。それでも同じ段に残る隙間は、押された物を横へ伸ばして埋める
     // （押されていない物の大きさは変えない。縦には伸ばさない: 中が空いたパネルになる。影に同じ形を見せるので、結果は読める）
     lift_into_holes(&mut v, Some(i));
-    // 伸ばしてよいのは、押された物と、動かした物が抜けた段に並んでいた物（抜けた所に穴を残さない）
-    let moved_away = (before.x, before.y) != (target.x, target.y);
-    let may: Vec<bool> = (0..v.len())
-        .map(|j| j != i && (v[j] != rects[j] || (moved_away && v[j].y < before.bottom() && before.y < v[j].bottom())))
-        .collect();
+    // 伸ばしてよいのは、押された物と、動かした物・縮めた物が抜けた段に並んでいた物（抜けた所に穴を残さない。
+    // 縮めたときも同じ: 狭めた分は横の物が使う。v0.10.0 の 8 回目の評価）
+    let vacated = !target.covers(&before);
+    let may: Vec<bool> =
+        (0..v.len()).map(|j| j != i && (v[j] != rects[j] || (vacated && v[j].y < before.bottom() && before.y < v[j].bottom()))).collect();
     stretch_into_holes(&mut v, |j| may[j], false);
+    // 置いた物の横に、端まで続く細い空きが残るなら、置いた物を端まで伸ばす（端に使えない隙間を残さない）
+    stretch_to_edge(&mut v, i);
     // 最後に全部を上へ寄せる（落とした後の整え〈Board::settle〉と同じ形にする。影＝結果）
     compact(&mut v, None);
     v
@@ -190,6 +198,24 @@ pub fn stretch_into_holes(v: &mut [Rect], may: impl Fn(usize) -> bool, grow_down
             }
             break;
         }
+    }
+}
+
+/// i の横に、升の端まで空いている所が続き、その下に物がある（＝穴になる）なら、i をその端まで伸ばす。
+fn stretch_to_edge(v: &mut [Rect], i: usize) {
+    let r = v[i];
+    let free_col = |v: &[Rect], x: u8| {
+        let c = Rect { x, w: 1, ..r };
+        let below = v.iter().any(|o| o.y >= r.bottom() && o.x <= x && x < o.x + o.w);
+        !v.iter().enumerate().any(|(j, o)| j != i && o.overlaps(&c)) && below
+    };
+    let (right, left) = ((r.x + r.w..COLS).all(|x| free_col(v, x)), (0..r.x).all(|x| free_col(v, x)));
+    if r.x + r.w < COLS && right {
+        v[i].w = COLS - r.x;
+    }
+    if r.x > 0 && left {
+        v[i].w += r.x;
+        v[i].x = 0;
     }
 }
 
@@ -440,7 +466,8 @@ mod tests {
         assert_eq!(fit_row(960.0, 30), Some(32.0));
         assert_eq!(fit_row(960.0, 36), Some(960.0 / 36.0));
         assert_eq!(fit_row(960.0, 40), None, "24px の段は細かすぎる（数字のパネルが切れる）");
-        assert_eq!(fit_row(960.0, 4), Some(FIT_MAX), "少ないパネルを大きくしすぎない");
+        assert_eq!(fit_row(960.0, 4), Some(240.0), "少ないパネルでも画面を埋める（下に空きを残さない）");
+        assert_eq!(fit_row(960.0, 2), Some(FIT_MAX), "1〜2 段だけの極端な形は大きくしすぎない");
         assert_eq!(fit_row(960.0, 0), Some(ROW_PX));
     }
 
@@ -475,6 +502,26 @@ mod tests {
         for (k, a) in out.iter().enumerate() {
             for b in &out[k + 1..] {
                 assert!(!a.overlaps(b));
+            }
+        }
+    }
+
+    /// 縮めた分は横の物が使う（穴を残さない）。置いた物の横に端まで続く隙間が残るなら、置いた物を端まで伸ばす。
+    #[test]
+    fn shrinking_gives_the_room_to_the_neighbour_and_drops_snap_to_the_edge() {
+        let rects = vec![r(0, 0, 16, 5), r(16, 0, 8, 5), r(0, 5, 24, 4)];
+        let mins = vec![(4, 3); rects.len()];
+        let out = arrange(&rects, &mins, 0, r(0, 0, 10, 5));
+        assert_eq!(out[0], r(0, 0, 10, 5), "縮めた物はその大きさ");
+        assert_eq!(out[1], r(10, 0, 14, 5), "横の物が縮めた分へ伸びる");
+        assert_eq!(holes(&out), 0, "{out:?}");
+        // 右の端に 2 列だけ残して置くと、端まで伸ばす（2 列の隙間は何も入らない）
+        let rects = vec![r(0, 0, 12, 4), r(12, 0, 12, 4), r(0, 4, 24, 6)];
+        let out = arrange(&rects, &mins, 0, r(10, 0, 12, 4));
+        assert_eq!(holes(&out), 0, "{out:?}");
+        for (k, a) in out.iter().enumerate() {
+            for b in &out[k + 1..] {
+                assert!(!a.overlaps(b), "{out:?}");
             }
         }
     }

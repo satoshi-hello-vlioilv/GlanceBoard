@@ -10,7 +10,7 @@ use super::MainView;
 use super::panel::PanelDrag;
 use crate::state::state;
 use crate::theme::{c, fs, pal, u};
-use crate::widgets::{Ico, btn, btn_icon, btn_quiet, heading, labeled, seg, seg_btn, tip};
+use crate::widgets::{Ico, btn, btn_icon, btn_quiet, heading, icon, labeled, seg, seg_btn, tip};
 use gb_core::board::Board;
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, FontWeight, Pixels, Point, div, px};
@@ -102,7 +102,7 @@ impl MainView {
                     .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_page(cx))),
             )
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)))
-            .child(fit_switch(b.scroll, self.fit_failed))
+            .child(fit_switch(b.scroll, self.fit_failed, self.narrow))
     }
 
     /// ページの窓（名前・並べ替え・外す）。
@@ -186,29 +186,44 @@ impl MainView {
 /// 1 画面に収める（段の高さを画面に合わせる）か、下へ積む（段の高さを決めて、はみ出た分は下へ送る）か。
 /// failed: 1 画面に収めようとして、段が細かくなりすぎるので下へ続けている。選んだ印のまま黙らず、琥珀で「下へ続く」と見せる
 /// （選んだ物と見えている物が食い違わない。v0.10.0）。
-fn fit_switch(scroll: bool, failed: bool) -> impl IntoElement {
+/// compact: 狭い窓では印だけにする（言葉は吹き出し）。
+fn fit_switch(scroll: bool, failed: bool, compact: bool) -> impl IntoElement {
     let set = |v: bool| move |_: &ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| state(cx).update(cx, |s, cx| s.set_scroll(v, cx));
-    let fit_ink = if scroll {
-        pal::SUB
-    } else if failed {
-        pal::PICK_INK
-    } else {
-        pal::ACC
-    };
-    seg()
-        .child(
-            seg_btn("fit", labeled(Ico::Fit, if failed && !scroll { "収まらず下へ続く" } else { "1 画面に収める" }, fit_ink), !scroll)
-                .when(failed && !scroll, |d| d.text_color(c(pal::PICK_INK)).bg(c(pal::PICK_SOFT)))
-                .tooltip(tip(if failed && !scroll {
-                    "パネルが多く、1 画面では細かくなりすぎるので、収まらない分は下へ続けています（パネルを減らすか、ページに分けると収まります）"
-                } else {
-                    "パネルの高さを画面に合わせ、ボード全体を 1 画面で見る（大きさは升の割合のまま）"
-                }))
+    let over = failed && !scroll;
+    // 収まらないことは、切り替えの字を替えずに、横の小さな知らせで言う（押せる物と、今の様子を見分けられるように）
+    let status = over.then(|| {
+        div()
+            .id("fit-over")
+            .flex()
+            .items_center()
+            .gap(u(4.))
+            .text_size(u(fs::SM))
+            .text_color(c(pal::PICK_INK))
+            .child(icon(Ico::Warn, 13.).text_color(c(pal::PICK)))
+            .when(!compact, |d| d.child("下へ続く"))
+            .tooltip(tip(
+                "パネルが多く、読める高さでは 1 画面に入らないので、入らない分は下へ続けています（パネルを減らすか、ページに分けると収まります）",
+            ))
+    });
+    div().flex().items_center().gap(u(8.)).children(status).child(
+        seg()
+            .child(
+                seg_btn(
+                    "fit",
+                    labeled(Ico::Fit, if compact { "" } else { "1 画面に収める" }, if scroll { pal::SUB } else { pal::ACC }),
+                    !scroll,
+                )
+                .tooltip(tip("1 画面に収める: パネルの高さを画面に合わせ、ボード全体を 1 画面で見る（大きさは升の割合のまま）"))
                 .on_click(set(false)),
-        )
-        .child(
-            seg_btn("stack", labeled(Ico::Stack, "下へ積む", if scroll { pal::ACC } else { pal::SUB }), scroll)
-                .tooltip(tip("パネルの高さを決めて、いくつでも下へ積む（はみ出した分は下へ送って見る）"))
+            )
+            .child(
+                seg_btn(
+                    "stack",
+                    labeled(Ico::Stack, if compact { "" } else { "下へ積む" }, if scroll { pal::ACC } else { pal::SUB }),
+                    scroll,
+                )
+                .tooltip(tip("下へ積む: パネルの高さを決めて、いくつでも下へ積む（はみ出した分は下へ送って見る）"))
                 .on_click(set(true)),
-        )
+            ),
+    )
 }

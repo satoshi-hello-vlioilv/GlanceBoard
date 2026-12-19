@@ -222,10 +222,30 @@ fn drag_from_sidebar(window: &mut gpui::Window, cx: &mut gpui::App, from: (f32, 
     }
 }
 
+/// その所を 1 度押す（押して離す）。
+fn click_at(window: &mut gpui::Window, cx: &mut gpui::App, at: (f32, f32)) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+    let position = point(px(at.0), px(at.1));
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }),
+        cx,
+    );
+}
+
 /// 左の欄の「合金」の行（1728×1152 の見本のボード）。
-const ALLOY_ROW: (f32, f32) = (86.0, 466.0);
+const ALLOY_ROW: (f32, f32) = (86.0, 492.0);
 /// 左の欄の「良品」の行。
-const GOOD_ROW: (f32, f32) = (86.0, 750.0);
+const GOOD_ROW: (f32, f32) = (86.0, 776.0);
 
 /// 複合グラフ: 件数の推移を、合金で積み上げた棒と良品の割合の線（右の目盛り）にして、幅いっぱいに広げる。
 fn combo(cx: &mut gpui::App, edit: bool) {
@@ -241,6 +261,23 @@ fn combo(cx: &mut gpui::App, edit: bool) {
         },
     );
     widen(cx, id, edit);
+}
+
+/// 分布: 合金ごとの横棒を、板厚mm の分布にして組む欄を開く。
+fn hist(cx: &mut gpui::App) {
+    use gb_core::board::View;
+    use gb_core::query::Measure;
+    let id = change(
+        cx,
+        |p| p.view == View::Bar && p.group.as_deref() == Some("合金"),
+        |p| {
+            p.view = View::Hist;
+            (p.group, p.split, p.x, p.measure) = (None, None, Some("板厚mm".into()), Measure::count());
+        },
+    );
+    if let Some(id) = id {
+        state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx));
+    }
 }
 
 /// パレート図: 設備ごとの横棒を、不良区分ごとの件数（「なし」を除く）の棒と、件数の累積比率の線にする。
@@ -376,6 +413,8 @@ fn scenes() -> Vec<Scene> {
         ("colput", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1469.0, 400.0)))),
         // 列「合金」を、下の「新しいパネルとして下に足す」受け口へ引いた途中
         ("colnew", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (900.0, 1118.0)))),
+        // 列「合金」の行を押した後（その行の下に、パネルにする・絞るが出る）
+        ("colclick", true, Some(|window, cx| click_at(window, cx, ALLOY_ROW))),
         // 列「合金」を、絞り込みの帯へ引いた途中
         ("colfilter", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1210.0, 82.0)))),
         // 横棒を外して、Ctrl+Z で戻した後（何を戻したかと「やり直す」。上の ↶ ↷ にも何が戻るかが出る）
@@ -398,6 +437,8 @@ fn scenes() -> Vec<Scene> {
         ("ganttback", true, Some(|_, cx| gantt_back(cx))),
         // 「＋ パネルを足す」を押した後（足したパネルまで送り、組む欄を開く）
         ("addpanel", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx)))),
+        // 分布: 合金ごとの横棒を、板厚の分布にする（組む欄を開く）
+        ("hist", true, Some(|_, cx| hist(cx))),
         ("combo", true, Some(|_, cx| combo(cx, false))),
         ("comboedit", true, Some(|_, cx| combo(cx, true))),
         ("pareto", true, Some(|_, cx| pareto(cx))),

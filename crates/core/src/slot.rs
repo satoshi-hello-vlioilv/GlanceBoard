@@ -48,6 +48,7 @@ impl Slot {
             (Slot::Split, _) => "色分け",
             (Slot::Value, View::Scatter) => "縦",
             (Slot::Value, _) => "数える値",
+            (Slot::X, View::Hist) => "値の列",
             (Slot::X, _) => "横",
             (Slot::Across, _) => "列（表にする）",
             (Slot::Start, _) => "開始",
@@ -142,6 +143,7 @@ pub fn slots(p: &Panel, s: &ColumnStat) -> Vec<Slot> {
             v.extend((plottable(s) && p.measure.column.as_deref() != name).then_some(Slot::Value));
             v.extend(split_ok.then_some(Slot::Split));
         }
+        View::Hist => v.extend((plottable(s) && x != name).then_some(Slot::X)),
         View::Slicer => v.extend(group_ok.then_some(Slot::Group)),
         View::Table => v.extend((!p.columns.contains(&s.name)).then_some(Slot::Columns)),
         View::Combo => {
@@ -189,6 +191,7 @@ pub fn words(p: &Panel, slot: Slot, s: &ColumnStat) -> String {
         (Slot::Split, _) => format!("{c} で色分けする"),
         (Slot::Value, View::Scatter) => format!("縦を {c} にする"),
         (Slot::Value, _) => format!("{}を数える", measure_for(p, s).label()),
+        (Slot::X, View::Hist) => format!("{c}の分布にする"),
         (Slot::X, _) => format!("横を {c} にする"),
         (Slot::Across, _) => format!("{} × {c} の表にする", p.group.as_deref().unwrap_or_default()),
         (Slot::Start, _) => format!("開始を {c} にする"),

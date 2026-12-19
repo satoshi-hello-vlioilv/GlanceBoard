@@ -199,12 +199,14 @@ pub enum Ico {
     Combo,
     Cross,
     Scatter,
+    Hist,
     Gantt,
     Slicer,
     Table,
     SideClose,
     SideOpen,
     Check,
+    Warn,
 }
 
 impl Ico {
@@ -234,12 +236,14 @@ impl Ico {
             Ico::Combo => "gb/chart-no-axes-combined.svg",
             Ico::Cross => "gb/grid-3x3.svg",
             Ico::Scatter => "gb/chart-scatter.svg",
+            Ico::Hist => "gb/chart-histogram.svg",
             Ico::Gantt => "gb/chart-gantt.svg",
             Ico::Slicer => "gb/list-filter.svg",
             Ico::Table => "gb/table.svg",
             Ico::SideClose => "gb/panel-left-close.svg",
             Ico::SideOpen => "gb/panel-left-open.svg",
             Ico::Check => "gb/check.svg",
+            Ico::Warn => "gb/circle-alert.svg",
         }
     }
 
@@ -254,6 +258,7 @@ impl Ico {
             View::Combo => Ico::Combo,
             View::Cross => Ico::Cross,
             View::Scatter => Ico::Scatter,
+            View::Hist => Ico::Hist,
             View::Gantt => Ico::Gantt,
             View::Slicer => Ico::Slicer,
             View::Table => Ico::Table,

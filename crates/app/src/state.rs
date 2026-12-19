@@ -64,6 +64,8 @@ impl Data {
 pub struct Note {
     pub text: String,
     pub bad: bool,
+    /// 失敗ではないが、気にかけてほしい（琥珀）
+    pub warn: bool,
     pub act: Option<NoteAct>,
     pub at: Instant,
 }
@@ -455,9 +457,15 @@ impl AppState {
         if after_edit {
             self.history.record(&before, &b, now);
         }
+        // 低くしても下限で止まり、まだ収まらないこともある。そのときは「収めた」と言わない（帯の「下へ続く」と食い違わせない）
+        let fits = layout::depth(&b.page_rects(b.page)) <= cap;
         self.put_board(b, cx);
         if after_edit {
-            self.say(format!("1 画面に収まるよう、パネル {n} 枚を低くしました（「戻す」で元に戻ります）"), false, cx);
+            if fits {
+                self.say(format!("1 画面に収まるよう、パネル {n} 枚を低くしました（「戻す」で元に戻ります）"), false, cx);
+            } else {
+                self.warn(format!("パネル {n} 枚を低くしても 1 画面に入らないので、下へ続けています"), cx);
+            }
         }
         true
     }
@@ -499,7 +507,7 @@ impl AppState {
         if relink {
             self.reload(cx);
         }
-        self.post(Note { text, bad: false, act: Some(act), at: Instant::now() }, cx);
+        self.post(Note { text, bad: false, warn: false, act: Some(act), at: Instant::now() }, cx);
     }
 
     /// 戻すと何が戻るか・やり直すと何が起きるか（ボタンの説明に）。
@@ -653,7 +661,7 @@ impl AppState {
     /// 外す（パネル・ページ）。外す前のボードを覚え、「元に戻す」付きで知らせる。
     fn remove(&mut self, text: String, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
         self.edit(cx, f);
-        self.post(Note { text, bad: false, act: Some(NoteAct::Undo), at: Instant::now() }, cx);
+        self.post(Note { text, bad: false, warn: false, act: Some(NoteAct::Undo), at: Instant::now() }, cx);
     }
 
     /// ガントの見ている所を変える（見方だけ。数え直さない）。
@@ -887,7 +895,12 @@ impl AppState {
 
     /// 知らせを出す。
     pub fn say(&mut self, text: String, bad: bool, cx: &mut Context<Self>) {
-        self.post(Note { text, bad, act: None, at: Instant::now() }, cx);
+        self.post(Note { text, bad, warn: false, act: None, at: Instant::now() }, cx);
+    }
+
+    /// 気にかけてほしい知らせ（失敗ではない）。
+    pub fn warn(&mut self, text: String, cx: &mut Context<Self>) {
+        self.post(Note { text, bad: false, warn: true, act: None, at: Instant::now() }, cx);
     }
 
     /// 知らせを出し、少ししたら消す（後から出た知らせは消さない）。

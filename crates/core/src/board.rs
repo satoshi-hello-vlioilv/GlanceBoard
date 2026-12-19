@@ -91,6 +91,8 @@ pub enum View {
     Cross,
     /// 2 つの数の列の関係（行ごとの点と、引いた直線）
     Scatter,
+    /// 1 つの数の列の値の散らばり（区切りごとの行の数。ヒストグラム）
+    Hist,
     /// 項目の値を並べて、押して絞る札（ボード全体に効く）
     Slicer,
     /// 1 行を開始〜終了の棒にして、行の列ごとに時の上へ並べる（ガントチャート）
@@ -100,8 +102,19 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 10] =
-        [View::Kpi, View::Bar, View::Column, View::Line, View::Combo, View::Cross, View::Scatter, View::Gantt, View::Slicer, View::Table];
+    pub const ALL: [View; 11] = [
+        View::Kpi,
+        View::Bar,
+        View::Column,
+        View::Line,
+        View::Combo,
+        View::Cross,
+        View::Hist,
+        View::Scatter,
+        View::Gantt,
+        View::Slicer,
+        View::Table,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -112,6 +125,7 @@ impl View {
             View::Table => "明細",
             View::Cross => "クロス集計",
             View::Scatter => "散布図",
+            View::Hist => "分布",
             View::Slicer => "スライサー",
             View::Gantt => "ガントチャート",
             View::Combo => "複合グラフ",
@@ -126,7 +140,7 @@ impl View {
             View::Gantt => 12,
             View::Combo | View::Scatter => 9,
             View::Table => 8,
-            View::Column | View::Line => 7,
+            View::Column | View::Line | View::Hist => 7,
             View::Cross => 6,
             _ => h,
         };
@@ -135,7 +149,7 @@ impl View {
 
     /// 低くしても中身が欠けないか（描き縮めるだけの見せ方）。横棒・明細・スライサー・クロス集計・ガントは行が隠れる。
     pub fn elastic(self) -> bool {
-        matches!(self, View::Column | View::Line | View::Combo | View::Scatter)
+        matches!(self, View::Column | View::Line | View::Combo | View::Scatter | View::Hist)
     }
 
     /// 狭い札に書く短い名前（組む欄の見せ方の札は 4 つ並びで、長い名前は枠からはみ出す）。
@@ -156,6 +170,7 @@ impl View {
             View::Table => "行そのものを、新しい順に見る",
             View::Cross => "設備 × 合金 のように 2 つの項目の組を表で。濃いほど多い",
             View::Scatter => "板厚と重量のように、2 つの数の関係を点で",
+            View::Hist => "板厚のように、1 つの数の値がどこに多いか・どれだけばらつくかを棒で",
             View::Slicer => "値を並べて、押してボード全体を絞る",
             View::Gantt => "1 行を開始〜終了の棒にして、設備などの行ごとに時の上へ並べる",
             View::Combo => "積み上げの棒に、率や累計の線を重ねる。単位の違う線は右の目盛り",
@@ -181,6 +196,7 @@ impl View {
             View::Combo => (8, 6),
             View::Table | View::Cross => (8, 6),
             View::Scatter => (6, 6),
+            View::Hist => (6, 5),
             View::Slicer => (4, 4),
             View::Gantt => (10, 7),
         }
@@ -196,6 +212,7 @@ impl View {
             View::Table => Size { w: 12, h: 3 },
             View::Cross => Size { w: 8, h: 3 },
             View::Scatter => Size { w: 6, h: 3 },
+            View::Hist => Size { w: 6, h: 2 },
             View::Slicer => Size { w: 3, h: 2 },
             View::Gantt => Size { w: 12, h: 3 },
         }
@@ -407,6 +424,7 @@ impl Panel {
                 (Some(x), Some(y)) => format!("{x} と {y}{by}"),
                 _ => "散布図".into(),
             },
+            View::Hist => self.x.as_deref().map_or("分布".into(), |x| format!("{x}の分布")),
             View::Slicer => self.group.as_deref().map_or("スライサー".into(), |g| format!("{g}で絞る")),
             View::Gantt => match &self.group {
                 Some(g) => format!("{g}ごとのガントチャート{by}"),
@@ -633,6 +651,11 @@ impl Board {
         if self.pages.len() == 1 && self.pages[0].is_empty() {
             self.pages.clear();
         }
+    }
+
+    /// そのページのパネルの置き場所。
+    pub fn page_rects(&self, page: u16) -> Vec<Rect> {
+        self.indices(page).into_iter().map(|i| self.rect(i)).collect()
     }
 
     /// そのページのパネルの番号（並びの順）。

@@ -72,6 +72,17 @@ fn subtitle(p: &Panel, out: Option<&Out>, yes_no: &dyn Fn(&str) -> bool) -> Stri
         }
         View::Table => parts.push("新しい順".into()),
         View::Scatter => parts.push("1 点が 1 行".into()),
+        // 分布: 山の真ん中（平均）と広がり（標準偏差）を言葉でも（形だけでは数が読めない）
+        View::Hist => match out {
+            Some(Out::Hist(h)) if h.n > 0 => {
+                let f = gb_core::fmt::number;
+                parts.push(format!("平均 {} · ばらつき（σ）{} · 範囲 {}〜{}", f(h.mean), f(h.sd), f(h.min), f(h.max)));
+                if h.blank > 0 {
+                    parts.push(format!("値の空いた {} 行は除く", gb_core::fmt::grouped(h.blank as f64, 0)));
+                }
+            }
+            _ => parts.push("区切りごとの行の数".into()),
+        },
         View::Gantt => {
             let scale = match (out, p.bucket) {
                 (Some(Out::Gantt(g)), None) => format!("目盛り: {}（自動）", g.bucket.scale_label()),
@@ -104,8 +115,10 @@ fn subtitle(p: &Panel, out: Option<&Out>, yes_no: &dyn Fn(&str) -> bool) -> Stri
     if !p.filters.is_empty() {
         parts.push(p.filters.iter().map(|f| f.label()).collect::<Vec<_>>().join("・"));
     }
-    if !p.title.trim().is_empty() && !matches!(p.view, View::Table | View::Gantt) {
-        parts.push(p.measure.label_with(yes_no));
+    // 見出しを自分で付けたときだけ、何を数えているかを添える（見出しが同じ言葉なら、くり返さない）
+    let measure = p.measure.label_with(yes_no);
+    if !p.title.trim().is_empty() && !matches!(p.view, View::Table | View::Gantt) && !p.title.contains(&measure) {
+        parts.push(measure);
     }
     parts.join(" · ")
 }
@@ -255,8 +268,18 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         },
         Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b, body_h),
         Some(Out::Combo(x)) => super::combo::combo(p, x, order, b, body_h),
-        Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, body_h, pans.get(&id).copied().unwrap_or_default()),
+        Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size, body_h, pans.get(&id).copied().unwrap_or_default()),
         Some(Out::Rows(r)) => table(id, r, body_h).into_any_element(),
+        Some(Out::Hist(h)) => {
+            let labels = h.edges.iter().take(h.counts.len()).map(|e| gb_core::fmt::grouped(*e, h.digits)).collect();
+            let values = h.counts.iter().map(|c| Some(*c as f64)).collect();
+            let line = Line { name: "行の数".into(), values, color: pal::DATA, soft: false };
+            charts::trend(
+                SharedString::from(format!("hist-{id}")),
+                Points { labels, lines: vec![line], ratio: false, unit: "行".into(), through: None, height: body_h },
+                false,
+            )
+        }
     };
     // パネルのどこを引いても動かせる（見出しだけだと、中身を引いても何も起きず、動かせると気づけない。3 回目の評価）。
     // 押す物（棒・ボタン）は押せばそのまま効き、少し動かしたときだけ引くになる。右下の角は大きさ。
@@ -389,8 +412,8 @@ impl Render for Ghost {
         };
         match self {
             Ghost::None => div(),
-            // 指の右に、高さは指にそろえて出す（指の下の受け口の言葉を隠さず、窓の下の端でも切れない）
-            Ghost::Label(t, at) => div().pl(at.x + gpui::px(22.)).pt((at.y - gpui::px(18.)).max(gpui::px(0.))).child(label(t.clone())),
+            // 指の右下に出す（指と同じ高さの受け口の言葉〈1 行〉に重ねない。8 回目の評価）
+            Ghost::Label(t, at) => div().pl(at.x + gpui::px(16.)).pt(at.y + gpui::px(20.)).child(label(t.clone())),
             Ghost::Panel { title, size } => div()
                 .w(u(size.0))
                 .h(u(size.1))
@@ -690,8 +713,7 @@ impl Rows {
     /// 送れる入れ物に入れた行と、入らないときの「あと n {word}を見る」。
     pub fn show(self, id: (&'static str, u64), list: impl IntoElement, p: &Panel, panel_h: f32, word: &'static str) -> AnyElement {
         let Rows { h, full, fit, more } = self;
-        // 入りきらない分を見せるのに要る段（パネルの段の高さで割る）
-        let px_per_row = p.at.map_or(gb_core::layout::ROW_PX, |r| panel_h / r.h.max(1) as f32);
+        let px_per_row = px_per_row(p, panel_h);
         let pid = p.id;
         div()
             .flex()
@@ -706,28 +728,35 @@ impl Rows {
                     .overflow_y_scroll()
                     .child(list),
             )
-            .children(more.map(|n| {
-                let grow = ((n as f32 * full) / px_per_row).ceil() as u16;
-                div()
-                    .id((id.0, pid + 1_000_000_000))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(u(4.))
-                    .h(u(h.max(20.)))
-                    .px(u(4.))
-                    .rounded(u(4.))
-                    .cursor_pointer()
-                    .text_size(u(fs::XS))
-                    .text_color(c(pal::ACC))
-                    .hover(|s| s.bg(alpha(pal::ACC, 0.08)))
-                    .child(icon(Ico::Fit, 12.0).text_color(c(pal::ACC)))
-                    .child(format!("あと {n} {word}を見る"))
-                    .tooltip(tip("パネルを、全部が入る高さまで伸ばします（中を下へ送っても見えます）"))
-                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.grow_panel(pid, grow, cx)))
-            }))
+            .children(more.map(|n| more_button(id.0, pid, n, word, ((n as f32 * full) / px_per_row).ceil() as u16, h.max(20.))))
             .into_any_element()
     }
+}
+
+/// パネルの 1 段が何 px か（入りきらない分を見せるのに要る段を数える）。
+pub(super) fn px_per_row(p: &Panel, panel_h: f32) -> f32 {
+    p.at.map_or(gb_core::layout::ROW_PX, |r| panel_h / r.h.max(1) as f32)
+}
+
+/// 入りきらない行の数と「あと n {word}を見る」。押すと、パネルを grow 段伸ばす（横棒・明細・ガントで同じ形）。
+pub(super) fn more_button(key: &'static str, pid: u64, n: usize, word: &'static str, grow: u16, h: f32) -> impl IntoElement {
+    div()
+        .id((key, pid + 1_000_000_000))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(u(4.))
+        .h(u(h))
+        .px(u(4.))
+        .rounded(u(4.))
+        .cursor_pointer()
+        .text_size(u(fs::XS))
+        .text_color(c(pal::ACC))
+        .hover(|s| s.bg(alpha(pal::ACC, 0.08)))
+        .child(icon(Ico::Fit, 12.0).text_color(c(pal::ACC)))
+        .child(format!("あと {n} {word}を見る"))
+        .tooltip(tip("パネルを、全部が入る高さまで伸ばします（中を下へ送っても見えます）"))
+        .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.grow_panel(pid, grow, cx)))
 }
 
 /// 明細（新しい順。数は右寄せの等幅）。
