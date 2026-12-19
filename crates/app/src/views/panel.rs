@@ -235,25 +235,25 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         Some(Out::Kpi(k)) => kpi(p, k, b, !narrow, body_h < KPI_TALL).into_any_element(),
         Some(Out::Series { series, ratio }) => match p.view {
             View::Bar => bars(p, series, *ratio, b, body_h, size.1),
-            View::Slicer => super::slicer::slicer(p, series, b),
+            View::Slicer => super::slicer::slicer(p, series, b, body_h, size.1),
             _ => {
                 let labels = series.keys.iter().map(|k| k.text(series.bucket)).collect();
                 let line = Line { name: p.measure.label(), values: series.values.clone(), color: pal::DATA, soft: false };
                 let through = series.through.map(|t| gb_core::time::short(t, t));
                 charts::trend(
                     SharedString::from(format!("trend-{id}")),
-                    Points { labels, lines: vec![line], ratio: *ratio, unit: unit(p).trim().to_string(), through },
+                    Points { labels, lines: vec![line], ratio: *ratio, unit: unit(p).trim().to_string(), through, height: body_h },
                     p.view == View::Line,
                 )
             }
         },
         Some(Out::Cross { cross: x, ratio }) => match p.view {
             View::Bar => cross::stacked_bars(p, x, order, *ratio, b, body_h, size.1),
-            View::Column | View::Line => cross::trend(p, x, order, *ratio, b),
-            _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
+            View::Column | View::Line => cross::trend(p, x, order, *ratio, b, body_h),
+            _ => cross::table(p, x, *ratio, b, p.measure.agg.additive(), body_h, size.1),
         },
         Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b, body_h),
-        Some(Out::Combo(x)) => super::combo::combo(p, x, order, b),
+        Some(Out::Combo(x)) => super::combo::combo(p, x, order, b, body_h),
         Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, pans.get(&id).copied().unwrap_or_default()),
         Some(Out::Rows(r)) => table(id, r, body_h).into_any_element(),
     };

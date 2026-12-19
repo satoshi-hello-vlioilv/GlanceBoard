@@ -442,10 +442,8 @@ impl AppState {
     /// 元に戻すと前の形に戻り、また収める）。変えたら true。
     pub fn fit_to(&mut self, cap: u16, cx: &mut Context<Self>) -> bool {
         let Some(mut b) = self.board.clone() else { return false };
-        // 横棒は、棒が全部見える高さより低くしない（収めるために項目を隠さない。推移など描き縮めるだけの物から低くする）
         let stats = self.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
-        let floor = |p: &Panel| if p.view == View::Bar { suggest::bar_rows(p, &stats).unwrap_or(0) } else { 0 };
-        if b.scroll || !b.squeeze_page(b.page, cap, floor) {
+        if b.scroll || !b.squeeze_page(b.page, cap, suggest::fit_floor(&stats)) {
             return false;
         }
         self.put_board(b, cx);

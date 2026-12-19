@@ -125,7 +125,8 @@ impl View {
         let floor = match self {
             View::Gantt => 11,
             View::Combo => 8,
-            View::Scatter | View::Table => 7,
+            View::Scatter => 9,
+            View::Table => 7,
             View::Column | View::Line | View::Cross => 6,
             _ => h,
         };
@@ -590,24 +591,35 @@ impl Board {
     /// そのページの段の数を cap 以下にする（1 画面に収める型で、段が細かくなりすぎるとき。layout::squeeze）。変えたら true。
     /// floor: パネルごとの下限（幅・段）。横棒なら棒が全部見える高さなど、表の中身を知っている側が決める。
     pub fn squeeze_page(&mut self, page: u16, cap: u16, floor: impl Fn(&Panel) -> u16) -> bool {
+        let before = self.rects();
+        let after = self.squeezed(before.clone(), page, cap, floor);
+        for (p, r) in self.panels.iter_mut().zip(&after) {
+            p.at = Some(*r);
+        }
+        after != before
+    }
+
+    /// 全部の置き場所 all のうち、page のパネルを cap 段に収めた形（ボードは変えない）。引いている間の影にも使う
+    /// （落とした後に収めて形が変わるなら、落とす前の影にもその形を見せる）。
+    pub fn squeezed(&self, mut all: Vec<Rect>, page: u16, cap: u16, floor: impl Fn(&Panel) -> u16) -> Vec<Rect> {
         let idx = self.indices(page);
-        let mut rects: Vec<Rect> = idx.iter().map(|&i| self.rect(i)).collect();
-        let before = rects.clone();
+        let mut rects: Vec<Rect> = idx.iter().map(|&i| all[i]).collect();
         let mins: Vec<(u8, u16)> = idx
             .iter()
-            .map(|&i| {
+            .zip(&rects)
+            .map(|(&i, r)| {
                 let p = &self.panels[i];
                 let (w, h) = p.view.squeeze_floor();
                 // 下限は今の高さより高くしない（低くしないだけ）
-                (w, h.max(floor(p)).min(rects[idx.iter().position(|&j| j == i).unwrap_or(0)].h))
+                (w, h.max(floor(p)).min(r.h))
             })
             .collect();
         let elastic: Vec<bool> = idx.iter().map(|&i| self.panels[i].view.elastic()).collect();
         layout::squeeze(&mut rects, &mins, &elastic, cap);
-        for (&i, r) in idx.iter().zip(&rects) {
-            self.panels[i].at = Some(*r);
+        for (&i, r) in idx.iter().zip(rects) {
+            all[i] = r;
         }
-        rects != before
+        all
     }
 
     /// そのページの空き（下に物があるのに何も無い所）を、となりのパネルを伸ばして埋める。

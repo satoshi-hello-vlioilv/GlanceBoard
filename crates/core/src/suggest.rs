@@ -184,6 +184,28 @@ fn fit_bars(b: &mut Board, stats: &[ColumnStat]) {
     b.settle();
 }
 
+/// 1 画面に収めるときの、表の中身から決まる下限（段）。横棒は棒が全部見える高さより低くしない
+/// （収めるために項目を隠さない。推移など描き縮めるだけの物から低くする）。
+pub fn fit_floor(stats: &[ColumnStat]) -> impl Fn(&Panel) -> u16 + '_ {
+    // 収めた後の段の高さは下限（FIT_MIN）近くなので、その高さで数える
+    move |p| content_rows(p, stats, crate::layout::FIT_MIN).unwrap_or(0)
+}
+
+/// 行の並ぶ見せ方（横棒・クロス集計・スライサー）が、行を全部見せる高さ（段）。ほかは None。
+/// row_px: 1 段の高さ（px）。
+pub fn content_rows(p: &Panel, stats: &[ColumnStat], row_px: f32) -> Option<u16> {
+    let n = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct)?;
+    // 見出し 52px・上下の余白 32px・隙間 14px と、見せ方ごとの 1 行の高さと、行の外の物（見出しの行・計の行など）
+    let (row, extra, lines) = match p.view {
+        View::Bar => (23.0, 0.0, n.min(p.top) + usize::from(n > p.top)),
+        View::Cross => (26.0, 66.0, n.min(p.top)),
+        View::Slicer => (25.0, 26.0, n.min(p.top)),
+        _ => return None,
+    };
+    let px = 98.0 + extra + lines as f32 * row;
+    Some(((px / row_px).ceil() as u16).max(p.view.min_size().1))
+}
+
 /// 横棒のパネルが、棒の本数（＋「ほか」）をちょうど見せる高さ（段）。項目の列の種類の数が分からなければ None。
 pub fn bar_rows(p: &Panel, stats: &[ColumnStat]) -> Option<u16> {
     let n = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct)?;

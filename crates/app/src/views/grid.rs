@@ -204,8 +204,18 @@ impl MainView {
             Some((s, l.over))
         });
         let mut new_at = None;
+        // 1 画面に収める型で、落とした後に収めて形が変わるなら、影にもその形を見せる（影＝結果）
+        let cap = (self.grid_h.get() - 2.0 * PAD) / layout::FIT_MIN;
+        let fit_preview = |all: Vec<Rect>, cx: &mut Context<Self>| -> Vec<Rect> {
+            let page: Vec<Rect> = b.panels.iter().zip(&all).filter(|(p, _)| p.page == b.page).map(|(_, r)| *r).collect();
+            if b.scroll || cap < 1.0 || layout::depth(&page) as f32 <= cap {
+                return all;
+            }
+            let stats = state(cx).read(cx).data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
+            b.squeezed(all, b.page, cap as u16, gb_core::suggest::fit_floor(&stats))
+        };
         let rects = match (&self.live, &col) {
-            (Some(l), _) => b.preview(l.id, l.target),
+            (Some(l), _) => fit_preview(b.preview(l.id, l.target), cx),
             (None, Some((s, Some(Over::New(t))))) => {
                 let (all, at) = b.preview_new(slot::for_column(0, s).view, *t);
                 new_at = Some(at);

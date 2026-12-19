@@ -38,9 +38,11 @@ fn scales(x: &Combo) -> (Scale, Option<Scale>) {
 }
 
 /// 目盛りの字の列（left: 左なら右寄せ・右なら左寄せ）。
-fn axis(tops: &Scale, ratio: bool, left: bool, ink: u32) -> Div {
+/// plot_h: 描く所の高さ（px、だいたい）。字が重なるなら間引く（左右で同じ間引き方になる: 区切りの数が同じ）。
+fn axis(tops: &Scale, ratio: bool, left: bool, ink: u32, plot_h: f32) -> Div {
     let (top, tick) = tops;
-    div().relative().w(u(AXIS_W)).h_full().flex_none().children(tick.iter().map(|&v| {
+    let every = charts::label_every(tick.len(), plot_h);
+    div().relative().w(u(AXIS_W)).h_full().flex_none().children(tick.iter().step_by(every).map(|&v| {
         let at = div()
             .absolute()
             .top(relative((1.0 - v / top) as f32))
@@ -84,7 +86,9 @@ fn item(mark: Div, name: String) -> Div {
 }
 
 /// 複合グラフ。
-pub fn combo(p: &Panel, x: &Combo, order: &[(String, usize)], b: &Board) -> AnyElement {
+pub fn combo(p: &Panel, x: &Combo, order: &[(String, usize)], b: &Board, body_h: f32) -> AnyElement {
+    // 凡例・横の目盛り・上の余白を除いた、描く所の高さ（だいたい）
+    let plot_h = body_h - 56.0;
     let n = x.keys.len();
     if n == 0 {
         return charts::empty("この期間にはデータがありません").into_any_element();
@@ -156,9 +160,9 @@ pub fn combo(p: &Panel, x: &Combo, order: &[(String, usize)], b: &Board) -> AnyE
         .flex_1()
         .min_h_0()
         .pt(u(8.))
-        .child(axis(&(ltop, ltick), x.bar_ratio, true, pal::FAINT))
+        .child(axis(&(ltop, ltick), x.bar_ratio, true, pal::FAINT, plot_h))
         .child(div().relative().flex_1().h_full().child(plot).child(hover))
-        .children(right.as_ref().map(|r| axis(r, right_ratio, false, right_ink)));
+        .children(right.as_ref().map(|r| axis(r, right_ratio, false, right_ink, plot_h)));
     let x_axis = charts::x_axis(&labels, x.bucket.is_none()).when(right.is_some(), |d| d.pr(u(AXIS_W)));
     div()
         .flex()

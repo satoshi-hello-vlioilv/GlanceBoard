@@ -179,7 +179,7 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
 }
 
 /// 色分けの推移（縦棒は積み上げ・線は項目ごと）。
-pub fn trend(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board) -> AnyElement {
+pub fn trend(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board, body_h: f32) -> AnyElement {
     let split = p.split.clone().unwrap_or_default();
     let inks = inks(&x.cols, order);
     let lines = x
@@ -194,6 +194,8 @@ pub fn trend(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &B
         ratio,
         unit: unit(p).trim().to_string(),
         through: x.through.map(|t| gb_core::time::short(t, t)),
+        // 凡例の 1 行（約 26px）を除く
+        height: body_h - 26.0,
     };
     div()
         .flex()
@@ -210,7 +212,8 @@ fn heat(v: f64, max: f64) -> f32 {
 }
 
 /// クロス集計の表。行と列の見出しを押すと、その値で絞る。
-pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> AnyElement {
+/// body_h・panel_h: 中身とパネルの高さ（px）。行は横棒と同じく、入るだけの高さ（26〜44px）で全部を見せ、入らなければ「あと n 行を見る」。
+pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool, body_h: f32, panel_h: f32) -> AnyElement {
     if x.rows.is_empty() || x.cols.is_empty() {
         return charts::empty("この期間にはデータがありません").into_any_element();
     }
@@ -265,8 +268,13 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
             }
         }))
         .child(num(div(), total_w).h_full().flex().items_center().justify_end().bg(c(pal::SURFACE)).child(total_word));
-    // 行はパネルの高さに合わせて伸びる（26〜44px）。表が短くても下に空きを残さず、升が大きくなって濃淡も読みやすい（v0.6.1 R6）
-    let body = div().flex_1().flex().flex_col().children(x.rows.iter().enumerate().map(|(r, k)| {
+    // 行はパネルの高さに合わせて伸びる（26〜44px）。表が短くても下に空きを残さず、升が大きくなって濃淡も読みやすい（v0.6.1 R6）。
+    // 入りきらなければ、隠れた行があると言う（見出し・計の行・言葉の行を除いた高さで決める）
+    let has_note = (x.rest_rows > 0 || x.rest_cols > 0) && !additive;
+    let room = body_h - 28.0 - 28.0 - if has_note { 22.0 } else { 0.0 } - 10.0;
+    let fit = super::panel::Rows::fit(x.rows.len(), room, 44.0, 24.0);
+    let rh = fit.h;
+    let body = div().flex().flex_col().children(x.rows.iter().enumerate().map(|(r, k)| {
         let picked = k.is_value() && b.is_picked(&group, &names[r]);
         let soft = faded(b, &group, k) && !picked;
         let head = row_head(names[r].clone())
@@ -293,9 +301,8 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
         };
         div()
             .flex()
-            .flex_1()
-            .min_h(u(26.))
-            .max_h(u(44.))
+            .flex_none()
+            .h(u(rh))
             .items_center()
             .text_size(u(fs::SM))
             .border_b_1()
@@ -342,14 +349,14 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
         .flex_col()
         .size_full()
         .child(
-            div().id(("xtable", p.id)).flex_1().min_h_0().overflow_scroll().child(
+            div().id(("xtable", p.id)).flex_1().min_h_0().overflow_x_scroll().child(
                 div()
                     .flex()
                     .flex_col()
-                    .min_h_full()
+                    .h_full()
                     .min_w(u(head_w + widths.iter().sum::<f32>() + total_w))
                     .child(header)
-                    .child(body)
+                    .child(div().flex_1().min_h_0().child(fit.show(("xrows", p.id), body, p, panel_h, "行")))
                     .child(foot),
             ),
         )

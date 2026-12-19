@@ -41,7 +41,7 @@ impl Rect {
 
 /// 1 画面に収めるときの、段の高さの下限と上限（px）。下限より細かくなるなら収めず、下へ積む（字が読めない高さにしない）。
 pub const FIT_MIN: f32 = 26.0;
-pub const FIT_MAX: f32 = ROW_PX * 3.5;
+pub const FIT_MAX: f32 = ROW_PX * 3.0;
 
 /// 1 画面に収める段の高さ（px）。高さ height の所へ depth 段を入れる。下限より細かくなるなら None（下へ積む）。
 pub fn fit_row(height: f32, depth: u16) -> Option<f32> {
