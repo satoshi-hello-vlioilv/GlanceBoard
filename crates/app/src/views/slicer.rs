@@ -9,7 +9,7 @@ use super::charts::{self, value_text};
 use super::panel::label_width;
 use crate::state::state;
 use crate::theme::{Nums, alpha, c, fs, pal, u};
-use crate::widgets::{btn_quiet, tip};
+use crate::widgets::{btn_quiet, check_box, tip};
 use gb_core::board::{Board, Panel};
 use gb_core::query::Series;
 use gpui::prelude::*;
@@ -44,21 +44,7 @@ pub fn slicer(p: &Panel, s: &Series, b: &Board) -> AnyElement {
                 .hover(|d| d.bg(alpha(pal::ACC, 0.06)))
                 .tooltip(tip(if on { format!("「{name}」を外す") } else { format!("「{name}」を足して絞る") }))
                 .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.toggle_value(&col, &val, cx)))
-                .child(
-                    div()
-                        .size(u(14.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(u(3.))
-                        .border_1()
-                        .border_color(c(if on { pal::PICK } else { pal::REST }))
-                        .bg(c(if on { pal::PICK } else { pal::PANE }))
-                        .text_size(u(fs::XS))
-                        .text_color(c(pal::PANE))
-                        .when(on, |d| d.child("✓")),
-                )
+                .child(check_box(on, pal::PICK, 14.))
                 .child(
                     div()
                         .w(u(label_w))

@@ -199,50 +199,48 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
         );
 
     let row_h = |levels: u16| levels as f32 * LEVEL_H + 6.0;
-    let lane_names = div().flex_none().w(u(label_w)).flex().flex_col().child(div().h(u(AXIS_H))).children(g.lanes.iter().enumerate().map(
-        |(i, lane)| {
-            let name = names[i].clone();
-            let picked = lane.key.is_value() && b.is_picked(&group, &name);
-            let soft = faded(b, &group, &lane.key) && !picked;
-            let row = div()
-                .id(("glane", p.id * 1000 + i as u64))
-                .h(u(row_h(lane.levels)))
-                .flex()
-                // 名前は行の上にそろえる（行が高いと真ん中の名前が下の端で切れて読めない。行の頭の 1 段目と並ぶ）
-                .items_start()
-                .pt(u(4.))
-                .pr(u(6.))
-                .border_b_1()
-                .border_color(c(pal::LINE2))
-                .text_size(u(fs::SM))
-                .text_color(c(if picked {
-                    pal::PICK_INK
-                } else if soft {
-                    pal::FAINT
-                } else {
-                    pal::TXT
-                }))
-                .when(picked, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(name.clone());
-            if p.group.is_some() && lane.key.is_value() {
-                let (col, val) = (group.clone(), name.clone());
-                row.cursor_pointer()
-                    .hover(|s| s.bg(alpha(pal::ACC, 0.06)))
-                    .tooltip(tip(if picked {
-                        format!("「{name}」の絞り込みを外す")
-                    } else {
-                        format!("「{name}」でボード全体を絞る")
-                    }))
-                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.toggle_value(&col, &val, cx)))
-                    .into_any_element()
+    let lane_names = div().flex_none().w(u(label_w)).flex().flex_col().children(g.lanes.iter().enumerate().map(|(i, lane)| {
+        let name = names[i].clone();
+        let picked = lane.key.is_value() && b.is_picked(&group, &name);
+        let soft = faded(b, &group, &lane.key) && !picked;
+        let row = div()
+            .id(("glane", p.id * 1000 + i as u64))
+            .h(u(row_h(lane.levels)))
+            .flex()
+            // 名前は行の上にそろえる（行が高いと真ん中の名前が下の端で切れて読めない。行の頭の 1 段目と並ぶ）
+            .items_start()
+            .pt(u(4.))
+            .pr(u(6.))
+            .border_b_1()
+            .border_color(c(pal::LINE2))
+            .text_size(u(fs::SM))
+            .text_color(c(if picked {
+                pal::PICK_INK
+            } else if soft {
+                pal::FAINT
             } else {
-                row.into_any_element()
-            }
-        },
-    ));
+                pal::TXT
+            }))
+            .when(picked, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(name.clone());
+        if p.group.is_some() && lane.key.is_value() {
+            let (col, val) = (group.clone(), name.clone());
+            row.cursor_pointer()
+                .hover(|s| s.bg(alpha(pal::ACC, 0.06)))
+                .tooltip(tip(if picked {
+                    format!("「{name}」の絞り込みを外す")
+                } else {
+                    format!("「{name}」でボード全体を絞る")
+                }))
+                .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.toggle_value(&col, &val, cx)))
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }));
 
     let lanes = g.lanes.iter().enumerate().map(|(i, lane)| {
         let soft_lane = faded(b, &group, &lane.key) && !(lane.key.is_value() && b.is_picked(&group, &names[i]));
@@ -284,7 +282,9 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
             }),
         )
     });
-    let track = div().flex_1().min_w_0().flex().flex_col().child(axis).child(div().relative().child(grid).children(lanes));
+    let track = div().flex_1().min_w_0().flex().flex_col().child(div().relative().child(grid).children(lanes));
+    // 目盛りの字は、行を縦に送っても残す（送った行がいつの事か分からなくならない）
+    let header = div().flex().flex_none().gap(u(10.)).child(div().flex_none().w(u(label_w))).child(div().flex_1().min_w_0().child(axis));
 
     let mut note = vec![];
     if g.rest_lanes > 0 {
@@ -308,6 +308,7 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
         .size_full()
         .when(!g.keys.is_empty(), |d| d.child(legend(p, &g.keys, &colors, None, b)))
         .children(cut.as_ref().map(|k| nav(p.id, g, k, span, label_w).on_scroll(wheel(p.id, k, unit))))
+        .child(header)
         .child(div().id(("gantt", p.id)).flex_1().min_h_0().overflow_y_scroll().child(match &cut {
             // 送れるときは、横のホイールで送る（縦のホイールは行を送る。中の物が先に受ける）
             Some(k) => body.on_scroll(wheel(p.id, k, unit)),

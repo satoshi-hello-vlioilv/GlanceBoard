@@ -398,33 +398,41 @@ fn drop_slots(p: &Panel, s: &gb_core::profile::ColumnStat, hovered: bool) -> imp
     let view = p.view;
     let zones = slots.into_iter().enumerate().map(|(i, put)| {
         let name = s.name.clone();
+        // 受け口どうしの間に隙間を作らない（隙間で離すと何も起きない。2 回目の評価）。見た目の間は内側の余白で取る
         div()
             .id(("slot", i))
+            .group("slot")
             .flex_1()
             .min_h_0()
             .flex()
-            .flex_col()
-            .justify_center()
-            .px(u(14.))
-            .rounded(u(8.))
-            .border_1()
-            .border_color(alpha(pal::ACC, 0.35))
-            .bg(alpha(pal::ACC, 0.05))
-            .drag_over::<ColumnDrag>(|st, _, _, _| st.bg(alpha(pal::ACC, 0.18)).border_color(c(pal::ACC)))
+            .py(u(3.))
             // 落とした後は、升が描き直すときに引いている物を片付ける（引くのが終わっている）
             .on_drop(move |_: &ColumnDrag, _, cx| {
                 let name = name.clone();
                 state(cx).update(cx, |st, cx| st.put_column(id, put, &name, cx));
             })
-            .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(put.caption(view)))
             .child(
                 div()
-                    .text_size(u(fs::MD))
-                    .text_color(c(pal::ACC))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(slot::words(p, put, s)),
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .px(u(14.))
+                    .rounded(u(8.))
+                    .border_1()
+                    .border_color(alpha(pal::ACC, 0.35))
+                    .bg(alpha(pal::ACC, 0.05))
+                    .group_drag_over::<ColumnDrag>("slot", |st| st.bg(alpha(pal::ACC, 0.18)).border_color(c(pal::ACC)))
+                    .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(put.caption(view)))
+                    .child(
+                        div()
+                            .text_size(u(fs::MD))
+                            .text_color(c(pal::ACC))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(slot::words(p, put, s)),
+                    ),
             )
     });
     // どのパネルに入れるのかを見失わないよう、見出しを上に残す
@@ -436,7 +444,7 @@ fn drop_slots(p: &Panel, s: &gb_core::profile::ColumnStat, hovered: bool) -> imp
         .overflow_hidden()
         .text_ellipsis()
         .child(format!("「{}」へ", p.title()));
-    frame.flex().flex_col().gap(u(6.)).p(u(8.)).bg(c(pal::PANE)).border_2().border_color(c(pal::ACC)).child(head).children(zones)
+    frame.flex().flex_col().p(u(5.)).bg(c(pal::PANE)).border_2().border_color(c(pal::ACC)).child(head).children(zones)
 }
 
 /// 空のページの手がかり（何をすればパネルが並ぶか）。

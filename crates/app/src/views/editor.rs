@@ -535,7 +535,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         )));
 
     // 何を数えるか
-    let aggs = seg().children(Agg::ALL.into_iter().enumerate().map(|(i, a)| {
+    let aggs = seg().flex_wrap().children(Agg::ALL.into_iter().enumerate().map(|(i, a)| {
         let on = p.measure.agg == a;
         let fit = if a.needs_column() { first_fit(d, a) } else { None };
         let usable = !a.needs_column() || fit.is_some();
@@ -623,7 +623,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         );
     }
     if p.view.needs_time() {
-        let mut s = seg().child(
+        let mut s = seg().flex_wrap().child(
             seg_btn("bucket-auto", "自動", p.bucket.is_none())
                 .tooltip(tip("期間の長さに合わせて、点が読みやすい数になる区切りを選ぶ"))
                 .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))),

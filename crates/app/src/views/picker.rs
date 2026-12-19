@@ -10,7 +10,7 @@
 use super::{MainView, column_note, grouped};
 use crate::state::{Data, state};
 use crate::theme::{Nums, alpha, c, fs, pal, u};
-use crate::widgets::{Ico, btn, btn_icon, btn_primary, btn_quiet, heading, kind_mark, tip};
+use crate::widgets::{Ico, btn, btn_icon, btn_primary, btn_quiet, check_box, heading, kind_mark, tip};
 use gb_core::board::Board;
 use gb_core::profile::ColumnStat;
 use gb_core::query::{Cond, Filter};
@@ -243,21 +243,7 @@ impl MainView {
                 .when(*n == 0 && !on, |d| d.opacity(0.55))
                 // 件数の割合を淡い棒で（多い値が目に入る）
                 .child(div().absolute().left_0().top(u(26.)).h(u(2.)).w(relative(frac)).bg(c(pal::DATA_SOFT)))
-                .child(
-                    div()
-                        .size(u(16.))
-                        .flex_none()
-                        .rounded(u(4.))
-                        .border_1()
-                        .border_color(if on { c(pal::PICK) } else { c(pal::REST) })
-                        .bg(if on { c(pal::PICK) } else { c(pal::PANE) })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(u(fs::XS))
-                        .text_color(c(pal::PANE))
-                        .child(if on { "✓" } else { "" }),
-                )
+                .child(check_box(on, pal::PICK, 16.))
                 .child(
                     div()
                         .flex_1()

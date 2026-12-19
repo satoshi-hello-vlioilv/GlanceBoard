@@ -204,6 +204,7 @@ pub enum Ico {
     Table,
     SideClose,
     SideOpen,
+    Check,
 }
 
 impl Ico {
@@ -238,6 +239,7 @@ impl Ico {
             Ico::Table => "gb/table.svg",
             Ico::SideClose => "gb/panel-left-close.svg",
             Ico::SideOpen => "gb/panel-left-open.svg",
+            Ico::Check => "gb/check.svg",
         }
     }
 
@@ -282,4 +284,19 @@ pub fn btn_icon(id: impl Into<ElementId>, i: Ico) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|s| s.bg(c(pal::LINE2)))
         .child(icon(i, 16.))
+}
+
+/// 選ぶ箱（選んだら ink で塗り、白い線の印）。字の ☑ ☐ ✓ は字体で形が変わり、古く見えるので、部品にそろえる。
+pub fn check_box(on: bool, ink: u32, size: f32) -> Div {
+    div()
+        .size(u(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(u(4.))
+        .border_1()
+        .border_color(c(if on { ink } else { pal::REST }))
+        .bg(c(if on { ink } else { pal::PANE }))
+        .when(on, |d| d.child(icon(Ico::Check, size - 4.).text_color(c(pal::PANE))))
 }

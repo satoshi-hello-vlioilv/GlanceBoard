@@ -15,6 +15,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("gb/chart-line.svg", include_bytes!("../assets/icons/chart-line.svg")),
     ("gb/chart-no-axes-combined.svg", include_bytes!("../assets/icons/chart-no-axes-combined.svg")),
     ("gb/chart-scatter.svg", include_bytes!("../assets/icons/chart-scatter.svg")),
+    ("gb/check.svg", include_bytes!("../assets/icons/check.svg")),
     ("gb/chevron-left.svg", include_bytes!("../assets/icons/chevron-left.svg")),
     ("gb/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),
     ("gb/chevrons-right.svg", include_bytes!("../assets/icons/chevrons-right.svg")),

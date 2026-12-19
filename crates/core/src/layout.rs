@@ -106,8 +106,12 @@ pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Ve
     // 押された物は、そのまま入る上の空きへ移す。それでも同じ段に残る隙間は、押された物を横へ伸ばして埋める
     // （押されていない物の大きさは変えない。縦には伸ばさない: 中が空いたパネルになる。影に同じ形を見せるので、結果は読める）
     lift_into_holes(&mut v, Some(i));
-    let pushed: Vec<bool> = (0..v.len()).map(|j| j != i && v[j] != rects[j]).collect();
-    stretch_into_holes(&mut v, |j| pushed[j], false);
+    // 伸ばしてよいのは、押された物と、動かした物が抜けた段に並んでいた物（抜けた所に穴を残さない）
+    let moved_away = (before.x, before.y) != (target.x, target.y);
+    let may: Vec<bool> = (0..v.len())
+        .map(|j| j != i && (v[j] != rects[j] || (moved_away && v[j].y < before.bottom() && before.y < v[j].bottom())))
+        .collect();
+    stretch_into_holes(&mut v, |j| may[j], false);
     // 最後に全部を上へ寄せる（落とした後の整え〈Board::settle〉と同じ形にする。影＝結果）
     compact(&mut v, None);
     v

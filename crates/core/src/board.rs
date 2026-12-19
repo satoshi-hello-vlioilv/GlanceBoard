@@ -123,7 +123,8 @@ impl View {
     pub fn squeeze_floor(self) -> (u8, u16) {
         let (w, h) = self.min_size();
         let floor = match self {
-            View::Combo | View::Gantt => 8,
+            View::Gantt => 11,
+            View::Combo => 8,
             View::Scatter | View::Table => 7,
             View::Column | View::Line | View::Cross => 6,
             _ => h,
@@ -569,12 +570,38 @@ impl Board {
         true
     }
 
+    /// パネルを、その段の空いている幅いっぱいまで左右へ広げる（足したパネルが段の 1/3 に置かれ、横に大きな空きが残るのを防ぐ）。
+    pub fn widen_into_row(&mut self, id: u64) {
+        let Some(i) = self.panels.iter().position(|p| p.id == id) else { return };
+        let page = self.panels[i].page;
+        let others: Vec<Rect> = self.indices(page).into_iter().filter(|&j| j != i).map(|j| self.rect(j)).collect();
+        let mut r = self.rect(i);
+        let free = |c: &Rect| !others.iter().any(|o| o.overlaps(c));
+        while r.x + r.w < layout::COLS && free(&Rect { x: r.x + r.w, w: 1, ..r }) {
+            r.w += 1;
+        }
+        while r.x > 0 && free(&Rect { x: r.x - 1, w: 1, ..r }) {
+            r.x -= 1;
+            r.w += 1;
+        }
+        self.panels[i].at = Some(r);
+    }
+
     /// そのページの段の数を cap 以下にする（1 画面に収める型で、段が細かくなりすぎるとき。layout::squeeze）。変えたら true。
-    pub fn squeeze_page(&mut self, page: u16, cap: u16) -> bool {
+    /// floor: パネルごとの下限（幅・段）。横棒なら棒が全部見える高さなど、表の中身を知っている側が決める。
+    pub fn squeeze_page(&mut self, page: u16, cap: u16, floor: impl Fn(&Panel) -> u16) -> bool {
         let idx = self.indices(page);
         let mut rects: Vec<Rect> = idx.iter().map(|&i| self.rect(i)).collect();
         let before = rects.clone();
-        let mins: Vec<(u8, u16)> = idx.iter().map(|&i| self.panels[i].view.squeeze_floor()).collect();
+        let mins: Vec<(u8, u16)> = idx
+            .iter()
+            .map(|&i| {
+                let p = &self.panels[i];
+                let (w, h) = p.view.squeeze_floor();
+                // 下限は今の高さより高くしない（低くしないだけ）
+                (w, h.max(floor(p)).min(rects[idx.iter().position(|&j| j == i).unwrap_or(0)].h))
+            })
+            .collect();
         let elastic: Vec<bool> = idx.iter().map(|&i| self.panels[i].view.elastic()).collect();
         layout::squeeze(&mut rects, &mins, &elastic, cap);
         for (&i, r) in idx.iter().zip(&rects) {

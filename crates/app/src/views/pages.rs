@@ -52,16 +52,19 @@ impl MainView {
                 .child(div().text_size(u(fs::XS)).text_color(c(if on { pal::ACC } else { pal::FAINT })).child(format!("{count} 枚")));
             seg_btn(("page", i as usize), label, on)
                 .when(on, |d| d.pr(u(2.)))
-                .tooltip(tip(if on {
-                    "このページ（二度押しで名前・並べ替え・外す）"
-                } else if n > 1 {
-                    "押してこのページへ（Ctrl+PageUp / PageDown でも移れます）"
-                } else {
-                    "押してこのページへ"
-                }))
+                // ページの窓を開いている間は吹き出しを出さない（窓の見出しに重なる）
+                .when(self.page_menu.is_none(), |d| {
+                    d.tooltip(tip(if on {
+                        "このページ（二度押しで名前・並べ替え・削除）"
+                    } else if n > 1 {
+                        "押してこのページへ（Ctrl+PageUp / PageDown でも移れます）"
+                    } else {
+                        "押してこのページへ"
+                    }))
+                })
                 .when(on, |d| {
                     d.child(
-                        btn_quiet(("page-menu", i as usize), "▾").min_w(u(20.)).h(u(20.)).tooltip(tip("名前・並べ替え・外す")).on_click(
+                        btn_quiet(("page-menu", i as usize), "▾").min_w(u(20.)).h(u(20.)).tooltip(tip("名前・並べ替え・削除")).on_click(
                             cx.listener(move |me, e: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 me.open_page_menu(i, Some(e.position()), cx)

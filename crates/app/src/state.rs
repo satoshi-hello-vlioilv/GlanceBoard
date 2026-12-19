@@ -442,7 +442,10 @@ impl AppState {
     /// 元に戻すと前の形に戻り、また収める）。変えたら true。
     pub fn fit_to(&mut self, cap: u16, cx: &mut Context<Self>) -> bool {
         let Some(mut b) = self.board.clone() else { return false };
-        if b.scroll || !b.squeeze_page(b.page, cap) {
+        // 横棒は、棒が全部見える高さより低くしない（収めるために項目を隠さない。推移など描き縮めるだけの物から低くする）
+        let stats = self.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
+        let floor = |p: &Panel| if p.view == View::Bar { suggest::bar_rows(p, &stats).unwrap_or(0) } else { 0 };
+        if b.scroll || !b.squeeze_page(b.page, cap, floor) {
             return false;
         }
         self.put_board(b, cx);
@@ -540,12 +543,13 @@ impl AppState {
         let rows = self.data.as_ref().and_then(|d| suggest::bar_rows(&p, &d.stats)).filter(|_| p.view == View::Bar);
         self.with_time_column(p.view, cx, |b| {
             b.panels.push(Panel { page: b.page, ..p });
-            if let Some(h) = rows {
-                b.settle();
-                if let Some(r) = b.panel(id).and_then(|p| p.at) {
-                    b.place(id, Rect { h, ..r });
-                }
+            b.settle();
+            if let Some(h) = rows
+                && let Some(r) = b.panel(id).and_then(|p| p.at)
+            {
+                b.place(id, Rect { h, ..r });
             }
+            b.widen_into_row(id);
         });
         self.editing = Some(id);
         self.reveal = Some(id);

@@ -252,7 +252,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             View::Column | View::Line => cross::trend(p, x, order, *ratio, b),
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
         },
-        Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b),
+        Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b, body_h),
         Some(Out::Combo(x)) => super::combo::combo(p, x, order, b),
         Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, pans.get(&id).copied().unwrap_or_default()),
         Some(Out::Rows(r)) => table(id, r, body_h).into_any_element(),

@@ -55,7 +55,8 @@ fn tick_text(v: f64, time: bool) -> String {
 const AXIS_W: f32 = 48.0;
 
 /// 散布図。
-pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> AnyElement {
+/// body_h: 中身の高さ（px）。縦の目盛りの字を、重ならない間隔（18px 以上）に間引くのに使う。
+pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board, body_h: f32) -> AnyElement {
     if s.points == 0 {
         return charts::empty("この期間には、両方の値がある行がありません").into_any_element();
     }
@@ -107,7 +108,10 @@ pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> 
     .top_0()
     .left_0()
     .size_full();
-    let y_axis = div().relative().w(u(AXIS_W)).h_full().flex_none().children(yt.iter().map(|&v| {
+    // 図の高さ（凡例・言葉・横の目盛りを除く、だいたい）に入るだけの目盛りの字（端の 0 などは残す）
+    let plot_h = (body_h - 64.0).max(20.0);
+    let step = ((yt.len() as f32 * 18.0) / plot_h).ceil().max(1.0) as usize;
+    let y_axis = div().relative().w(u(AXIS_W)).h_full().flex_none().children(yt.iter().step_by(step).map(|&v| {
         div()
             .absolute()
             .right(u(8.))
