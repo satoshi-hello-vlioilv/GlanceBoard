@@ -25,6 +25,7 @@ use gb_core::board::{Board, Period};
 use gb_core::eval::BoardOut;
 use gb_core::profile::ColumnStat;
 use gb_core::table::Kind;
+use gpui::AnimationExt as _;
 use gpui::prelude::*;
 use gpui::{
     App, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, FontWeight, Image, KeyBinding, PathPromptOptions, Pixels, Point,
@@ -82,13 +83,16 @@ fn history_buttons(cx: &App) -> impl IntoElement + use<> {
                f: fn(&mut AppState, &mut Context<AppState>)| {
         let on = what.is_some();
         let words = what.map_or(format!("{verb}変更はありません"), |w| format!("{verb}: {w}（{keys}）"));
-        btn(id, labeled(label.0, label.1, pal::SUB)).when(!on, |b| b.opacity(0.4).cursor_default()).tooltip(tip(words)).on_click(
-            move |_, _, cx| {
+        btn_quiet(id, labeled(label.0, label.1, pal::SUB))
+            .h(u(30.))
+            .px(u(8.))
+            .when(!on, |b| b.opacity(0.4).cursor_default())
+            .tooltip(tip(words))
+            .on_click(move |_, _, cx| {
                 if on {
                     state(cx).update(cx, f)
                 }
-            },
-        )
+            })
     };
     div().flex().gap(u(4.)).child(one("undo", (Ico::Undo, "戻す"), s.next_undo(), "元に戻す", "Ctrl+Z", AppState::undo)).child(one(
         "redo",
@@ -131,6 +135,8 @@ fn open_dropped(paths: &ExternalPaths, cx: &mut App) {
 
 /// 左の欄の幅・升の外の余白。
 const SIDE_W: f32 = 252.0;
+/// 畳んだ左の欄（列の印だけを縦に並べる。引いて使うのは同じ）
+const SIDE_RAIL: f32 = 48.0;
 const PAD: f32 = 20.0;
 
 /// 列の控えの言葉（データの欄）。
@@ -160,7 +166,7 @@ fn popover(id: &'static str, width: f32) -> Stateful<Div> {
     div()
         .id(id)
         .w(u(width))
-        .max_h(u(560.))
+        .max_h(u(660.))
         .flex()
         .flex_col()
         .bg(c(pal::PANE))
@@ -200,13 +206,23 @@ pub struct MainView {
     focus: FocusHandle,
     /// 引いている最中のパネル
     live: Option<grid::Live>,
-    /// 引いている最中の列（左の欄から）
+    /// 引いている最中の列（左の欄から）と、それが下の「新しいパネルとして下に足す」受け口の上にあるか
     col_live: Option<grid::ColLive>,
+    on_band: bool,
     /// 升の段の高さ（px。1 画面に収めるときは画面に合わせる）と、升の見えている高さ（描いた後に量る）
     row_px: f32,
     grid_h: std::rc::Rc<std::cell::Cell<f32>>,
     /// 1 画面に収めようとして、収まらなかった（段が細かくなりすぎるので下へ積んでいる）
     fit_failed: bool,
+    /// 升の縦の送り（足したパネルまで送る）と、もう送って見せたパネル
+    grid_scroll: gpui::ScrollHandle,
+    revealed: Option<u64>,
+    /// 左の欄（データの列）を開いているか。畳むと升が広くなる
+    side_open: bool,
+    /// この描きで左の欄を開いて見せるか（開いていても、狭い窓で組む欄を開いている間は畳んで升の幅を残す）
+    side_now: bool,
+    /// 組む欄を開いている間に、畳まれた左の欄を人が開いた（その間は自動で畳まない）
+    side_kept: bool,
     /// 「＋ 絞る」の窓と、その字の欄（探す・下限・上限）
     picker: Option<picker::Picker>,
     /// 「＋ つなぐ」の窓
@@ -285,9 +301,15 @@ impl MainView {
             focus,
             live: None,
             col_live: None,
+            on_band: false,
             row_px: gb_core::layout::ROW_PX,
             grid_h: Default::default(),
             fit_failed: false,
+            grid_scroll: gpui::ScrollHandle::new(),
+            revealed: None,
+            side_open: true,
+            side_now: true,
+            side_kept: false,
             picker: None,
             linker: None,
             page_menu: None,
@@ -322,11 +344,17 @@ impl MainView {
                     .child(d.source.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()),
             )
             .when(multi, |e| e.child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(format!("表 {} つ ▾", d.info.tables.len()))))
-            .tooltip(tip(format!(
-                "{}\n{}",
-                d.source.path.display(),
-                if multi { "押すと、このファイルのほかの表に替えられます" } else { "" }
-            )))
+            // 窓を開いている間は吹き出しを出さない（窓に重なる）。場所は長いので、ファイルのあるフォルダの名前まで
+            .when(!self.tables_open, |e| {
+                let folder =
+                    d.source.path.parent().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                let file = d.source.path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                e.tooltip(tip(if multi {
+                    format!("{folder} の {file}\n押すと、このファイルのほかの表に替えられます")
+                } else {
+                    format!("{folder} の {file}")
+                }))
+            })
             .on_click(cx.listener(move |me, _, _, cx| {
                 if multi {
                     me.tables_open = !me.tables_open;
@@ -344,7 +372,19 @@ impl MainView {
                 gb_core::time::format(d.at).split(' ').nth(1).unwrap_or_default()
             ))
         };
+        // 読み込み・数え直しの間は、帯の下の端に細い進み具合の線を流す（字だけでは、離れた所から動いていると気づけない）
+        let working = busy.is_some() || computing;
+        let progress = working.then(|| {
+            div().absolute().left_0().right_0().bottom(px(-1.)).h(u(3.)).overflow_hidden().child(
+                div().absolute().top_0().h_full().w(gpui::relative(0.28)).rounded(u(2.)).bg(c(pal::ACC)).with_animation(
+                    "progress",
+                    gpui::Animation::new(std::time::Duration::from_millis(1100)).repeat(),
+                    |d, t| d.left(gpui::relative(-0.28 + 1.28 * t)),
+                ),
+            )
+        });
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -354,6 +394,7 @@ impl MainView {
             .bg(c(pal::PANE))
             .border_b_1()
             .border_color(c(pal::LINE))
+            .children(progress)
             .child(img(self.icon.clone()).size(u(26.)))
             .child(div().text_size(u(fs::LG)).font_weight(FontWeight::BOLD).child(crate::NAME))
             .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(crate::VERSION_LABEL))
@@ -362,13 +403,15 @@ impl MainView {
             .child(div().flex_1())
             .child(div().text_size(u(fs::SM)).child(status))
             .child(history_buttons(cx))
+            // たまにしか使わないファイルの操作は、枠の無い印だけにして、毎日使う物（期間・絞る・パネルを足す）より軽く見せる
+            .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)).mx(u(2.)))
             .child(
-                btn("reload", labeled(Ico::Reload, "読み直す", pal::SUB))
+                btn_icon("reload", Ico::Reload)
                     .tooltip(tip("ファイルを読み直す（F5）。ファイルが書き換わったら自動でも読み直します"))
                     .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.reload(cx))),
             )
             .child(
-                btn("open-other", labeled(Ico::Open, "別のファイル", pal::SUB))
+                btn_icon("open-other", Ico::Open)
                     .tooltip(tip("ほかのファイルを開く（Ctrl+O）。ファイルを窓へ落としても開けます"))
                     .on_click(|_, _, cx| pick_file(cx)),
             )
@@ -460,7 +503,7 @@ impl MainView {
             .flex_wrap()
             .items_center()
             .gap(u(12.))
-            .min_h(u(52.))
+            .min_h(u(50.))
             // 列を落とすと、その列で絞る窓が開く
             .drag_over::<grid::ColumnDrag>(|st, _, _, _| st.bg(alpha(pal::PICK, 0.12)))
             .on_drop(cx.listener(|me, d: &grid::ColumnDrag, window, cx| {
@@ -483,16 +526,15 @@ impl MainView {
             .children(chips)
             .child(
                 btn("add-filter", labeled(Ico::Filter, "絞る", pal::SUB))
-                    .tooltip(tip("どの列でも、値や範囲でボード全体を絞る（Ctrl+F）"))
+                    // 窓を開いている間は吹き出しを出さない（窓の見出しに重なる）
+                    .when(self.picker.is_none(), |d| {
+                        d.tooltip(tip("どの列でも、値や範囲でボード全体を絞る（Ctrl+F）。横棒や表の値を押しても絞れます"))
+                    })
                     .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_picker_at(None, Some(e.position()), cx))),
             )
-            .when(b.slicers.is_empty() || dragging_column, |d| {
-                let hint = if dragging_column {
-                    "ここへ落とすと、その列で絞れます"
-                } else {
-                    "横棒を押しても、その値で絞れます"
-                };
-                d.child(div().text_size(u(fs::SM)).text_color(c(if dragging_column { pal::PICK_INK } else { pal::FAINT })).child(hint))
+            // 補足はいつも出さない（どの帯にも灰色の言葉があると、どれも同じ強さに見える）。列を引いている間だけ
+            .when(dragging_column, |d| {
+                d.child(div().text_size(u(fs::SM)).text_color(c(pal::PICK_INK)).child("ここへ落とすと、その列で絞れます"))
             })
             .when(b.slicers.len() > 1, |d| {
                 d.child(
@@ -502,6 +544,8 @@ impl MainView {
                 )
             })
             .children(problems.into_iter().enumerate().map(|(i, p)| chip(("problem", i), p, Tone::Bad)))
+            .child(div().flex_1())
+            .child(self.page_tabs(b, cx))
     }
 
     fn column_row(&self, i: usize, s: &ColumnStat, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -512,10 +556,10 @@ impl MainView {
             let filter_name = s.name.clone();
             let axis = (s.kind == Kind::Time).then(|| {
                 if is_axis {
-                    chip(("axis", i), "期間の列", Tone::Ok).tooltip(tip("期間と推移は、この列の日時で数えます"))
+                    chip(("axis", i), "基準の日時", Tone::Ok).tooltip(tip("期間と推移は、この列の日時で数えます"))
                 } else {
                     let n = name.clone();
-                    chip(("axis", i), "期間の列にする", Tone::Plain)
+                    chip(("axis", i), "基準の日時にする", Tone::Plain)
                         .cursor_pointer()
                         .hover(|s| s.border_color(c(pal::ACC)))
                         .tooltip(tip("期間と推移を、この列の日時で数える"))
@@ -528,6 +572,7 @@ impl MainView {
             div()
                 .id(("col", i))
                 .group("col")
+                .relative()
                 .flex()
                 .items_center()
                 .gap(u(8.))
@@ -538,8 +583,8 @@ impl MainView {
                 .hover(|s| s.bg(c(pal::SURFACE)))
                 // 引いて升の空いた所へ（パネルを作る）・パネルの受け口へ（組み直す）
                 .cursor_grab()
-                .on_drag(grid::ColumnDrag { name: s.name.clone().into() }, |d: &grid::ColumnDrag, _, _, cx| {
-                    cx.new(|_| panel::Ghost::Label(d.name.clone()))
+                .on_drag(grid::ColumnDrag { name: s.name.clone().into() }, |d: &grid::ColumnDrag, at, _, cx| {
+                    cx.new(|_| panel::Ghost::Label(d.name.clone(), at))
                 })
                 .child(kind_mark(s.kind))
                 .child(
@@ -560,31 +605,31 @@ impl MainView {
                         )
                         .children(axis.map(|a| div().pt(u(4.)).child(a))),
                 )
-                // いつも見せる（隠すと、できることに気づけない）。ただし字ではなく淡い線の印にし、行に指を乗せたときだけ濃くする
-                // （12 列で「絞る ＋」が 24 個並ぶと、列の名前より目を引く）
+                // 絞る・足すの印は、指を乗せた行だけに重ねて出す（12 列で 24 個並ぶと列の名前より目を引き、
+                // 日時の範囲などの言葉を切っていた。行は引けば作れ、押せる事は吹き出しで分かる）
                 .child(
                     div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(u(4.))
                         .flex()
-                        .flex_none()
+                        .items_center()
+                        .pl(u(6.))
+                        .bg(c(pal::SURFACE))
+                        .opacity(0.)
+                        .group_hover("col", |s| s.opacity(1.))
                         .child(
                             btn_icon(("filter-col", i), Ico::Filter)
-                                .opacity(0.55)
-                                .group_hover("col", |s| s.opacity(1.))
                                 .tooltip(tip(format!("「{}」の値や範囲でボードを絞る", s.name)))
                                 .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
                                     me.open_picker_at(Some(filter_name.clone()), Some(e.position()), cx)
                                 })),
                         )
-                        .child(
-                            btn_icon(("add-col", i), Ico::Plus)
-                                .opacity(0.55)
-                                .group_hover("col", |s| s.opacity(1.))
-                                .tooltip(tip(add_words(s)))
-                                .on_click(move |_, _, cx| {
-                                    let n = add_name.clone();
-                                    state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
-                                }),
-                        ),
+                        .child(btn_icon(("add-col", i), Ico::Plus).tooltip(tip(add_words(s))).on_click(move |_, _, cx| {
+                            let n = add_name.clone();
+                            state(cx).update(cx, |s, cx| s.add_panel(Some(&n), cx))
+                        })),
                 )
         }
     }
@@ -637,7 +682,54 @@ impl MainView {
         div().flex().flex_col().px(u(8.)).pb(u(8.)).mb(u(4.)).border_b_1().border_color(c(pal::LINE2)).children(rows)
     }
 
-    fn sidebar(&self, d: &Data, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn side_w(&self) -> f32 {
+        if self.side_now { SIDE_W } else { SIDE_RAIL }
+    }
+
+    /// 畳んだ左の欄: 開く印と、列の印だけ（名前は指を乗せると出る。引いて作る・組み直すのは開いているときと同じ）。
+    fn side_rail(&self, d: &Data, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let marks = d.stats.iter().enumerate().map(|(i, s)| {
+            div()
+                .id(("rail-col", i))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(u(32.))
+                .rounded(u(8.))
+                .hover(|st| st.bg(c(pal::SURFACE)))
+                .cursor_grab()
+                .tooltip(tip(format!("{}（{}）\n右へ引くと、作る・組み直す・絞る", s.name, column_note(s))))
+                .on_drag(grid::ColumnDrag { name: s.name.clone().into() }, |d: &grid::ColumnDrag, at, _, cx| {
+                    cx.new(|_| panel::Ghost::Label(d.name.clone(), at))
+                })
+                .child(kind_mark(s.kind))
+        });
+        div()
+            .id("rail")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(u(2.))
+            .w(u(SIDE_RAIL))
+            .flex_none()
+            .h_full()
+            .pt(u(10.))
+            .bg(c(pal::PANE))
+            .border_r_1()
+            .border_color(c(pal::LINE))
+            .child(btn_icon("side-open", Ico::SideOpen).mb(u(6.)).tooltip(tip("データの列を開く")).on_click(cx.listener(|me, _, _, cx| {
+                me.side_open = true;
+                me.side_kept = true;
+                cx.notify();
+            })))
+            .child(div().id("rail-cols").flex().flex_col().items_center().gap(u(2.)).flex_1().min_h_0().overflow_y_scroll().children(marks))
+            .into_any_element()
+    }
+
+    fn sidebar(&self, d: &Data, b: &Board, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !self.side_now {
+            return self.side_rail(d, cx);
+        }
         // 列を、どの表から来たかでまとめる（つないでいなければ、見出しなしの 1 まとまり）
         let grouped_cols = d.groups.len() > 1;
         let mut items: Vec<gpui::AnyElement> = vec![];
@@ -678,21 +770,42 @@ impl MainView {
                     .pr(u(8.))
                     .pt(u(12.))
                     .pb(u(6.))
-                    .child(div().flex().flex_1().items_baseline().gap(u(8.)).child(heading("データの列")).child(
-                        div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(format!(
-                            "{} 列 · {} 行",
-                            d.stats.len(),
-                            grouped(d.table.rows)
-                        )),
-                    ))
+                    .child(
+                        div()
+                            .id("side-head")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .items_baseline()
+                            .gap(u(8.))
+                            .tooltip(tip("列を右へ引くと、パネルを作る・組み直す・絞る"))
+                            .child(heading("データの列"))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(u(fs::XS))
+                                    .text_color(c(pal::FAINT))
+                                    .child(format!("{} 列 · {} 行", d.stats.len(), grouped(d.table.rows))),
+                            ),
+                    )
                     .child(
                         btn_quiet("link", labeled(Ico::Link, "つなぐ", pal::FAINT))
+                            .flex_none()
                             .text_size(u(fs::SM))
                             .tooltip(tip("ほかの表やファイルを組み合わせて、同じボードで見る"))
                             .on_click(cx.listener(|me, e: &ClickEvent, _, cx| me.open_linker(Some(e.position()), cx))),
-                    ),
+                    )
+                    .child(btn_icon("side-close", Ico::SideClose).tooltip(tip("データの列を畳む（升を広く使う）")).on_click(cx.listener(
+                        |me, _, _, cx| {
+                            me.side_open = false;
+                            cx.notify();
+                        },
+                    ))),
             )
-            .child(div().px(u(16.)).pb(u(6.)).text_size(u(fs::XS)).text_color(c(pal::FAINT)).child("右へ引いて、作る・組み直す・絞る"))
             .children(links)
             .child(div().id("columns").flex_1().min_h_0().overflow_y_scroll().px(u(8.)).children(items))
             .children(
@@ -711,6 +824,7 @@ impl MainView {
                         .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.reset_board(cx))),
                 ),
             )
+            .into_any_element()
     }
 
     fn note(&self, n: Option<Note>) -> Option<impl IntoElement + use<>> {
@@ -843,13 +957,21 @@ impl Render for MainView {
         }
         let picker = self.picker_view(&d, &b, cx);
         let page_menu = self.page_menu_view(&b, cx);
-        let tabs = self.page_tabs(&b, cx);
         let linker = self.linker_view(&d, &b, cx);
+        self.update_fit(&b);
         let filterbar = self.filterbar(&b, out.as_deref(), cx);
+        // 狭い窓（論理 1500px 未満）で組む欄を開いている間は、左の欄を畳む（升が 4 列のまま押し縮められ、中身が読めなくなる）
+        if ed.is_none() {
+            self.side_kept = false;
+        }
+        self.side_now = self.side_open && (self.side_kept || !(ed.is_some() && f32::from(window.viewport_size().width) < 1500.0));
         let sidebar = self.sidebar(&d, &b, cx);
         // 升の幅（px）: 窓の幅から左の欄・組む欄・余白を引いた物。パネルが狭いときの出し分けに使う
-        let canvas_w =
-            f32::from(window.viewport_size().width) - SIDE_W - if ed.is_some() { editor::WIDTH } else { 0.0 } - PAD - (PAD - panel::GAP);
+        let canvas_w = f32::from(window.viewport_size().width)
+            - self.side_w()
+            - if ed.is_some() { editor::WIDTH } else { 0.0 }
+            - PAD
+            - (PAD - panel::GAP);
         let grid = self.grid(&b, out.as_ref(), editing, stale, canvas_w, cx);
         root.child(topbar)
             .child(filterbar)
@@ -859,7 +981,7 @@ impl Render for MainView {
                     .flex_1()
                     .min_h_0()
                     .child(sidebar)
-                    .child(div().flex().flex_col().flex_1().min_w_0().h_full().child(tabs).child(grid))
+                    .child(div().flex().flex_col().flex_1().min_w_0().h_full().child(grid))
                     .children(ed),
             )
             .children(menu)

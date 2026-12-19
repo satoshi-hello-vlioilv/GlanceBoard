@@ -118,6 +118,14 @@ impl View {
         }
     }
 
+    /// 狭い札に書く短い名前（組む欄の見せ方の札は 4 つ並びで、長い名前は枠からはみ出す）。
+    pub fn short(self) -> &'static str {
+        match self {
+            View::Gantt => "ガント",
+            v => v.label(),
+        }
+    }
+
     /// 何に向くか（組む窓の説明。選ぶ前に分かるように）。
     pub fn hint(self) -> &'static str {
         match self {
@@ -518,7 +526,7 @@ impl Board {
         true
     }
 
-    /// パネルをほかのページへ移す（移した先の空いた所に入る）。
+    /// パネルをほかのページへ移す（移した先の空いた所に入る。元のページに残る空きは、となりを伸ばして埋める）。
     pub fn move_to_page(&mut self, id: u64, page: u16) {
         if page >= self.page_count() {
             return;
@@ -526,9 +534,27 @@ impl Board {
         if let Some(p) = self.panel_mut(id)
             && p.page != page
         {
+            let from = p.page;
             p.page = page;
             p.at = None;
+            self.settle();
+            self.close_gaps(from);
         }
+    }
+
+    /// パネルを外す（残る空きは、下の物を上げ、それでも残れば、となりを伸ばして埋める）。外したら true。
+    pub fn remove_panel(&mut self, id: u64) -> bool {
+        let Some(page) = self.panel(id).map(|p| p.page) else { return false };
+        self.panels.retain(|p| p.id != id);
+        self.settle();
+        self.close_gaps(page.min(self.page_count() - 1));
+        true
+    }
+
+    /// そのページの空き（下に物があるのに何も無い所）を、となりのパネルを伸ばして埋める。
+    /// 人が置いた大きさを変えるので、物が無くなったとき（外す・ほかのページへ移す）だけに使う。
+    pub fn close_gaps(&mut self, page: u16) {
+        self.settle_page(page, true);
     }
 
     /// 1 ページだけで名前も無ければ、ファイルに書かない（前の版と同じファイル）。
@@ -552,11 +578,11 @@ impl Board {
             p.page = p.page.min(last);
         }
         for page in 0..=last {
-            self.settle_page(page);
+            self.settle_page(page, false);
         }
     }
 
-    fn settle_page(&mut self, page: u16) {
+    fn settle_page(&mut self, page: u16, stretch: bool) {
         let idx = self.indices(page);
         if idx.iter().all(|&i| self.panels[i].at.is_none()) {
             let cells = flow(&idx.iter().map(|&i| self.panels[i].size).collect::<Vec<_>>(), 12);
@@ -577,6 +603,11 @@ impl Board {
         }
         let mut rects: Vec<Rect> = idx.iter().map(|&i| self.rect(i)).collect();
         layout::compact(&mut rects, None);
+        // ふだんの整えは上へ寄せるだけ。空きへ移す・伸ばすのは、物が無くなったとき（close_gaps）だけ。
+        // 毎回移すと、人がわざと下へ落としたパネルまで、自分の抜けた穴へ戻ってしまう（v0.10.0 の 2 回目の評価 B1）
+        if stretch {
+            layout::fill_holes(&mut rects, None);
+        }
         for (&i, r) in idx.iter().zip(rects) {
             self.panels[i].at = Some(r);
         }
@@ -649,7 +680,7 @@ impl Board {
         let at = p.at?;
         p.id = new;
         if !p.title.trim().is_empty() {
-            p.title = format!("{}（写し）", p.title);
+            p.title = format!("{}（複製）", p.title);
         }
         self.panels.insert(i + 1, p);
         self.place(new, Rect { y: at.bottom(), ..at });
@@ -790,6 +821,44 @@ mod tests {
     fn sample_board() -> Board {
         let t = crate::sample::table(2000, parse("2026-10-02 12:00").unwrap());
         crate::suggest::auto_board(&SourceRef { path: "見本.sqlite3".into(), table: t.name.clone() }, &t, &crate::profile::profile(&t))
+    }
+
+    /// 下へ落としたパネルは、落とした所に留まる（整えで元の穴へ戻らない。影＝結果）。
+    #[test]
+    fn a_panel_dropped_lower_stays_where_the_shadow_was() {
+        let mut b = sample_board();
+        b.settle();
+        for k in 0..b.panels.len() {
+            let mut c = b.clone();
+            let id = c.panels[k].id;
+            let r = c.panels[k].at.unwrap();
+            let target = Rect { x: (layout::COLS - r.w).min(8), y: layout::depth(&c.rects()).saturating_sub(4), ..r };
+            let shadow = c.preview(id, target);
+            c.place(id, target);
+            c.settle();
+            assert_eq!(c.rects(), shadow, "{k}");
+        }
+    }
+
+    /// 外したり、ほかのページへ移したりしても、残ったパネルの間に空きを残さない（v0.10.0）。
+    #[test]
+    fn removing_or_moving_away_leaves_no_holes() {
+        for k in 0..sample_board().panels.len() {
+            let mut b = sample_board();
+            b.settle();
+            let id = b.panels[k].id;
+            assert!(b.remove_panel(id));
+            b.settle();
+            assert_eq!(layout::holes(&b.rects()), 0, "{k} を外した: {:?}", b.rects());
+            let mut b = sample_board();
+            b.settle();
+            b.add_page();
+            let id = b.panels[k].id;
+            b.move_to_page(id, 1);
+            b.settle();
+            let left: Vec<Rect> = b.panels.iter().filter(|p| p.page == 0).filter_map(|p| p.at).collect();
+            assert_eq!(layout::holes(&left), 0, "{k} を移した: {left:?}");
+        }
     }
 
     /// 古いボード（置き場所なし）は、前と同じ並びのまま今の升へ移る。

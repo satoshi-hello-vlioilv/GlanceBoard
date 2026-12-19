@@ -202,6 +202,8 @@ pub enum Ico {
     Gantt,
     Slicer,
     Table,
+    SideClose,
+    SideOpen,
 }
 
 impl Ico {
@@ -234,6 +236,8 @@ impl Ico {
             Ico::Gantt => "gb/chart-gantt.svg",
             Ico::Slicer => "gb/list-filter.svg",
             Ico::Table => "gb/table.svg",
+            Ico::SideClose => "gb/panel-left-close.svg",
+            Ico::SideOpen => "gb/panel-left-open.svg",
         }
     }
 

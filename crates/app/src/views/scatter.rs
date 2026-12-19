@@ -61,7 +61,10 @@ pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> 
     }
     let (x0, x1, xt) = span_ticks(s.x_span);
     let (y0, y1, yt) = span_ticks(s.y_span);
-    let (fx, fy) = (move |v: f64| ((v - x0) / (x1 - x0)) as f32, move |v: f64| ((v - y0) / (y1 - y0)) as f32);
+    // 枠の内側に少し余白を取る（端の値〈0 など〉の点が軸の線の外へはみ出さず、x と y の「0」がぶつからない）
+    const INSET: f64 = 0.03;
+    let fit = move |v: f64, a: f64, z: f64| (INSET + (1.0 - 2.0 * INSET) * (v - a) / (z - a)) as f32;
+    let (fx, fy) = (move |v: f64| fit(v, x0, x1), move |v: f64| fit(v, y0, y1));
     let split = p.split.clone().unwrap_or_default();
     // 点の色（絞り込みの外の色は淡く）
     let colours = inks(&s.keys, order);
@@ -118,7 +121,13 @@ pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> 
     let x_axis = div().pl(u(AXIS_W)).h(u(18.)).child(div().relative().size_full().children(xt.iter().step_by(every).map(|&v| {
         let f = fx(v);
         let at = div().absolute().top_0().whitespace_nowrap().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(tick_text(v, s.x_time));
-        if f > 0.85 { at.right(relative(1.0 - f)) } else { at.left(relative(f)).ml(u(-8.)) }
+        if f > 0.85 {
+            at.right(relative(1.0 - f))
+        } else if f < 0.1 {
+            at.left(relative(f))
+        } else {
+            at.left(relative(f)).ml(u(-8.))
+        }
     })));
     let (xn, yn) = (p.x.clone().unwrap_or_default(), p.measure.column.clone().unwrap_or_default());
     let shown = if s.x.len() < s.points {

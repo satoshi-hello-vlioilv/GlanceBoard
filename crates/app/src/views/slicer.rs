@@ -8,7 +8,7 @@
 use super::charts::{self, value_text};
 use super::panel::label_width;
 use crate::state::state;
-use crate::theme::{alpha, c, fs, mono_font, pal, u};
+use crate::theme::{Nums, alpha, c, fs, pal, u};
 use crate::widgets::{btn_quiet, tip};
 use gb_core::board::{Board, Panel};
 use gb_core::query::Series;
@@ -85,7 +85,7 @@ pub fn slicer(p: &Panel, s: &Series, b: &Board) -> AnyElement {
                         .flex_none()
                         .text_right()
                         .text_size(u(fs::XS))
-                        .font_family(mono_font())
+                        .nums()
                         .text_color(c(if soft { pal::FAINT } else { pal::SUB }))
                         .child(value_text(*v, false)),
                 )

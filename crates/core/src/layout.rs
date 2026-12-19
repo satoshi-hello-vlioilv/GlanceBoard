@@ -101,7 +101,78 @@ pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Ve
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
+    lift_into_holes(&mut v, Some(i));
+    // それでも残る空きは、この操作で押された物だけを伸ばして埋める（動かしていない物の大きさは変えない）
+    // 伸ばすのは横だけ（縦に伸ばすと、中身の下が空いた大きなパネルになる。2 回目の評価 B4）
+    let moved: Vec<bool> = (0..v.len()).map(|j| j != i && v[j] != rects[j]).collect();
+    stretch_into_holes(&mut v, |j| moved[j], false);
+    // 最後に全部を上へ寄せる（落とした後の整え〈Board::settle〉と同じ形にする。影＝結果）
+    compact(&mut v, None);
     v
+}
+
+/// 空きを埋める（v0.10.0。置いた・外した・広げた後に、パネルの間に空きを残さない）。上げてから伸ばす。
+/// pinned の物は動かさない・伸ばさない（落とした所・広げた物は人が決めた形）。
+pub fn fill_holes(v: &mut [Rect], pinned: Option<usize>) {
+    lift_into_holes(v, pinned);
+    stretch_into_holes(v, |j| Some(j) != pinned, true);
+}
+
+/// 下にあるパネルを、それがそのまま収まる上の空きへ移す（上ほど・元の列に近いほど先）。大きさは変えない。
+pub fn lift_into_holes(v: &mut [Rect], pinned: Option<usize>) {
+    for _ in 0..v.len().max(1) * 2 {
+        let mut changed = false;
+        let mut order: Vec<usize> = (0..v.len()).filter(|&i| Some(i) != pinned).collect();
+        order.sort_by_key(|&i| (v[i].y, v[i].x));
+        for i in order {
+            let r = v[i];
+            let free = |c: &Rect, v: &[Rect]| !v.iter().enumerate().any(|(j, o)| j != i && o.overlaps(c));
+            let best = (0..r.y)
+                .flat_map(|y| (0..=COLS - r.w).map(move |x| Rect { x, y, ..r }))
+                .filter(|c| free(c, v))
+                .min_by_key(|c| (c.y, (c.x as i16 - r.x as i16).abs()));
+            if let Some(c) = best {
+                v[i] = c;
+                changed = true;
+            }
+        }
+        compact(v, pinned);
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// 上げても残る空きは、となりのパネルを伸ばして埋める。伸ばすのは、その空きが「下に物があるのに何も無い」所
+/// （穴）になっているときだけ。左右へは、そのパネルの段の間ずっと空いている列へ。下へは、その幅で全部空いている段へ。
+/// may: 伸ばしてよい物（番号で）。
+/// grow_down: 下へも伸ばすか（物が無くなったときだけ。動かしたときは横だけ）。
+pub fn stretch_into_holes(v: &mut [Rect], may: impl Fn(usize) -> bool, grow_down: bool) {
+    let free = |v: &[Rect], c: &Rect| !v.iter().any(|o| o.overlaps(c));
+    // その列で、from 段より下に物があるか（＝そこが空いていれば穴）
+    let below = |v: &[Rect], x: u8, from: u16| v.iter().any(|o| o.y >= from && o.x <= x && x < o.x + o.w);
+    for i in (0..v.len()).filter(|&i| may(i)) {
+        loop {
+            let r = v[i];
+            let right = Rect { x: r.x + r.w, w: 1, ..r };
+            if r.x + r.w < COLS && free(v, &right) && below(v, right.x, r.bottom()) {
+                v[i].w += 1;
+                continue;
+            }
+            let left = Rect { x: r.x.wrapping_sub(1), w: 1, ..r };
+            if r.x > 0 && free(v, &left) && below(v, left.x, r.bottom()) {
+                v[i].x -= 1;
+                v[i].w += 1;
+                continue;
+            }
+            let down = Rect { y: r.bottom(), h: 1, ..r };
+            if grow_down && free(v, &down) && (r.x..r.x + r.w).any(|x| below(v, x, down.bottom())) {
+                v[i].h += 1;
+                continue;
+            }
+            break;
+        }
+    }
 }
 
 /// 大きさを変えた i 番目（前は before）に当たる、横に並んでいた物を、同じ段の空いた幅へ寄せる・縮める。
@@ -185,7 +256,18 @@ mod tests {
         assert_eq!(out[5], r(0, 0, 8, 9), "落とした所に置く");
         assert_eq!(out[2], v[2], "当たらない物は動かない");
         assert_eq!(out[3], v[3]);
-        assert!(out[0].y >= 9 && out[1].y >= 9, "当たった物は下へ: {out:?}");
+        // 当たった物は、下へ押すのでなく、収まる上の空き（落とした物の横）へ移り、残る隙間は押された物が伸びて埋める（v0.10.0）
+        assert!(out[0].y < 9 && out[1].y < 9, "{out:?}");
+        assert!(out[0].w >= 6 && out[1].w >= 6, "{out:?}");
+        let pushed_down = {
+            let mut w = v.clone();
+            w[5] = r(0, 0, 8, 9);
+            compact(&mut w, Some(5));
+            w
+        };
+        assert!(holes(&out) < holes(&pushed_down), "{} / {}", holes(&out), holes(&pushed_down));
+        // 残るのは、動かしていない物の横（4 列 × 5 段）と、落とした物の下の 1 段だけ（動かしていない物は伸ばさない）
+        assert!(holes(&out) <= 4 * 5 + 8, "{out:?}");
     }
 
     /// 下の物と入れ替えるには、その物より下まで引く（少し下げただけでは並びは変わらない）。
@@ -213,12 +295,12 @@ mod tests {
         assert_eq!(holes(&v), 0);
         let out = arrange(&v, &mins, 0, r(0, 0, 16, 10));
         no_overlap(&out);
-        assert_eq!(out[1], r(16, 0, 8, 5), "右の物は右の空きに縮んで残る");
+        assert_eq!(out[1], r(16, 0, 8, 5), "右の物は右の空きに縮んで残る（縦には伸ばさない。中が空いたパネルになる）");
         assert_eq!(out[2], r(0, 10, 24, 6));
         // 前の決まり（下へ押す）だと、押された物の左に 8 列 × 5 段、広げた物の右に 8 列 × 10 段の穴が残っていた
         let pushed = vec![r(0, 0, 16, 10), r(8, 10, 16, 5), r(0, 15, 24, 6)];
         assert_eq!(holes(&pushed), 8 * 5 + 8 * 10);
-        // 今は、縮めた物の下（広げた物の方が高い分）の 8 列 × 5 段だけ
+        // 縮めた物の下（広げた物の方が高い分）の 8 列 × 5 段だけ
         assert_eq!(holes(&out), 8 * 5);
     }
 
@@ -270,5 +352,28 @@ mod tests {
         assert_eq!(a.bottom(), b.y);
         assert_eq!(b.bottom(), c.y);
         assert!((a.h as f32 * ROW_PX - 146.0).abs() <= ROW_PX / 2.0, "{a:?}");
+    }
+
+    /// 空きを埋める: 伸ばして埋める（fill_holes）と、動かす・広げるときは上の空きへ移すだけ（arrange。人が決めた大きさは変えない）。
+    #[test]
+    fn holes_left_by_moves_are_filled() {
+        // 横に 2 つ（高さ違い）と、その下に全幅。低い方の下に空き
+        let mut v = vec![r(0, 0, 8, 6), r(8, 0, 16, 10), r(0, 10, 24, 5)];
+        assert!(holes(&v) > 0);
+        fill_holes(&mut v, None);
+        assert_eq!(holes(&v), 0, "{v:?}");
+        assert_eq!(v[0], r(0, 0, 8, 10), "低い方が下へ伸びる");
+        // 全幅に広げた物の下へ押された 3 つ: 下の物が上の空きへ移る
+        let rects = vec![r(0, 0, 12, 6), r(12, 0, 12, 6), r(0, 6, 8, 6), r(8, 6, 8, 9), r(16, 6, 8, 6)];
+        let mins = vec![(4, 4); rects.len()];
+        let out = arrange(&rects, &mins, 0, r(0, 0, 24, 6));
+        assert_eq!(out[0], r(0, 0, 24, 6), "広げた物は動かない");
+        // 押し下げたままなら 3 つの上に大きな空き。上へ移し、6 幅が入らない隙間は押された物が伸びて埋める
+        assert_eq!(holes(&out), 0, "{out:?}");
+        for (k, a) in out.iter().enumerate() {
+            for b in &out[k + 1..] {
+                assert!(!a.overlaps(b));
+            }
+        }
     }
 }

@@ -12,7 +12,7 @@ use super::{MainView, PAD};
 use crate::state::state;
 use crate::theme::fs;
 use crate::theme::{alpha, c, pal, u};
-use crate::widgets::btn;
+use crate::widgets::{Ico, btn, icon};
 use gb_core::board::{Board, Panel};
 use gb_core::eval::BoardOut;
 use gb_core::layout::{self, COLS, ROW_PX, Rect};
@@ -137,6 +137,8 @@ impl MainView {
             let size = layout::from_legacy(0, 0, size.w, size.h);
             inside.then(|| column_target(b, size, pos, f32::from(e.bounds.size.width) / COLS as f32, row))
         });
+        // 下の「新しいパネルとして下に足す」受け口の上では、升の受け口を出さない（どちらに落ちるかを 1 つにする）
+        let over = over.filter(|_| !self.on_band);
         if self.col_live.as_ref().map(|l| (&l.name, l.over)) != Some((&name, over)) {
             self.col_live = Some(ColLive { name, over });
             cx.notify();
@@ -152,6 +154,20 @@ impl MainView {
         cx.notify();
     }
 
+    /// 段の高さ: 1 画面に収めるなら、落ち着いた形（引いている途中の形ではない）の段の数を、升の見えている高さに合わせる。
+    /// 引いている間は変えない（指の下で升の大きさが変わると、狙った所がずれる）。
+    /// 上の帯（「1 画面に収める／収まらず下へ続く」）より先に決める（後で決めると、帯が 1 回遅れて事実と食い違う）。
+    pub(super) fn update_fit(&mut self, b: &Board) {
+        if self.live.is_some() || self.col_live.is_some() {
+            return;
+        }
+        let settled: Vec<Rect> = b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == b.page).map(|(_, r)| r).collect();
+        let avail = self.grid_h.get() - 2.0 * PAD;
+        let fit = (!b.scroll).then(|| layout::fit_row(avail, layout::depth(&settled))).flatten();
+        self.fit_failed = !b.scroll && fit.is_none() && avail > 0.0;
+        self.row_px = fit.unwrap_or(ROW_PX);
+    }
+
     pub(super) fn grid(
         &mut self,
         b: &Board,
@@ -165,6 +181,7 @@ impl MainView {
         if !cx.has_active_drag() {
             self.live = None;
             self.col_live = None;
+            self.on_band = false;
         }
         let live = self.live.as_ref().map(|l| (l.id, l.resize));
         // 列を引いている: 列の性質と、指の下
@@ -184,16 +201,22 @@ impl MainView {
         };
         // 見ているページのパネルだけ（置き場所はページごと）
         let shown: Vec<(&Panel, Rect)> = b.panels.iter().zip(rects).filter(|(p, _)| p.page == b.page).collect();
-        // 段の高さ: 1 画面に収めるなら、落ち着いた形（引いている途中の形ではない）の段の数を、升の見えている高さに合わせる。
-        // 引いている間は変えない（指の下で升の大きさが変わると、狙った所がずれる）
-        if live.is_none() && col.is_none() {
-            let settled: Vec<Rect> = b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == b.page).map(|(_, r)| r).collect();
-            let avail = self.grid_h.get() - 2.0 * PAD;
-            let fit = (!b.scroll).then(|| layout::fit_row(avail, layout::depth(&settled))).flatten();
-            self.fit_failed = !b.scroll && fit.is_none() && avail > 0.0;
-            self.row_px = fit.unwrap_or(ROW_PX);
-        }
+        // 段の高さは update_fit で決めた物
         let row_px = self.row_px;
+        // 足した・複製したばかりのパネルが見えていなければ、そこまで送る（1 度だけ）
+        let reveal = state(cx).read(cx).reveal;
+        if reveal != self.revealed
+            && let Some((_, r)) = shown.iter().find(|(p, _)| Some(p.id) == reveal)
+        {
+            self.revealed = reveal;
+            let (top, bottom) = (PAD + r.y as f32 * row_px, PAD + r.bottom() as f32 * row_px);
+            let view = self.grid_h.get();
+            let at = -f32::from(self.grid_scroll.offset().y);
+            if top < at || bottom > at + view {
+                let to = (bottom - view + PAD).max(0.0).min(top - PAD).max(0.0);
+                self.grid_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-to)));
+            }
+        }
         let rows = gb_core::layout::depth(&shown.iter().map(|(_, r)| *r).collect::<Vec<_>>())
             + if live.is_some() || col.is_some() { 12 } else { 0 };
         let place = |r: &Rect| {
@@ -279,13 +302,63 @@ impl MainView {
         .absolute()
         .size_full();
         // 縦に並ぶ（上にページの札）ので、高さは残りの分（h_full だと札の分だけはみ出し、1 画面に収まらない。v0.9.0 V3）
-        div().flex_1().min_h_0().w_full().relative().child(measure).child(
+        // 列を引いている間は、下の端に「新しいパネルとして下に足す」受け口を出す（ページが詰まっていて空いた所が無くても、
+        // 列から新しいパネルを作れる。2 回目の評価）
+        let band = col.is_some().then(|| {
             div()
-                .id("grid")
-                .size_full()
-                .overflow_y_scroll()
-                .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
-        )
+                .id("new-band")
+                .absolute()
+                .left(u(PAD))
+                .right(u(PAD))
+                .bottom(u(8.))
+                .h(u(44.))
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(u(6.))
+                .rounded(u(10.))
+                .border_2()
+                .border_dashed()
+                .border_color(alpha(pal::ACC, 0.6))
+                .bg(c(pal::PANE))
+                .text_size(u(fs::MD))
+                .text_color(c(pal::ACC))
+                .child(icon(Ico::Plus, 14.).text_color(c(pal::ACC)))
+                .child("ここへ落とすと、新しいパネルとして下に足す")
+                .when(self.on_band, |d| d.bg(c(pal::ACC_SOFT)).border_color(c(pal::ACC)))
+                .on_drag_move(cx.listener(|me, e: &DragMoveEvent<ColumnDrag>, _, cx| {
+                    let on = e.bounds.contains(&e.event.position);
+                    if me.on_band != on {
+                        me.on_band = on;
+                        if on && let Some(l) = me.col_live.as_mut() {
+                            l.over = None;
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_drop(cx.listener(|me, d: &ColumnDrag, _, cx| {
+                    me.col_live = None;
+                    let name = d.name.to_string();
+                    state(cx).update(cx, |s, cx| s.add_panel(Some(&name), cx));
+                    cx.notify();
+                }))
+        });
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .relative()
+            .child(measure)
+            .child(
+                div()
+                    .id("grid")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.grid_scroll)
+                    .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+            )
+            .children(band)
     }
 }
 

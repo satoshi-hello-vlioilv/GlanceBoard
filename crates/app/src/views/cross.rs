@@ -13,7 +13,7 @@
 use super::charts::{self, Line, Points, value_text};
 use super::panel::{label_width, unit};
 use crate::state::state;
-use crate::theme::{alpha, c, fs, mono_font, pal, u};
+use crate::theme::{Nums, alpha, c, fs, pal, u};
 use crate::widgets::tip;
 use gb_core::board::{Board, Panel, View};
 use gb_core::query::{Cross, Key};
@@ -99,7 +99,8 @@ fn breakdown(head: String, x: &Cross, r: usize, ratio: bool, unit: &str) -> Stri
 }
 
 /// 色分けの横棒（積み上げ）。行を押すと項目の値で絞る。
-pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board) -> AnyElement {
+/// body_h・panel_h: 中身とパネルの高さ（px）。行は、ふつうの横棒と同じく、詰めて全部を見せ、入らなければ「あと n 本を見る」。
+pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board, body_h: f32, panel_h: f32) -> AnyElement {
     if x.rows.is_empty() {
         return charts::empty("この期間にはデータがありません").into_any_element();
     }
@@ -109,6 +110,9 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
     let max = x.row_total.iter().flatten().cloned().fold(0.0f64, f64::max).max(1e-9);
     let names: Vec<String> = x.rows.iter().map(|k| k.text(None)).collect();
     let label_w = label_width(&names);
+    // 凡例の 1 行（約 26px）を除いた高さに入れる
+    let rows = super::panel::Rows::fit(names.len(), body_h - 26.0, super::panel::BAR_ROW, super::panel::BAR_ROW_MIN);
+    let rh = rows.h;
     let mut list = div().flex().flex_col().gap(u(1.));
     for (r, k) in x.rows.iter().enumerate() {
         let total = x.row_total[r];
@@ -132,7 +136,7 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
             .flex()
             .items_center()
             .gap(u(8.))
-            .h(u(22.))
+            .h(u(rh - 1.))
             .px(u(4.))
             .rounded(u(4.))
             .child(
@@ -148,14 +152,14 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
                     .text_ellipsis()
                     .child(names[r].clone()),
             )
-            .child(div().flex_1().h(u(12.)).child(segs))
+            .child(div().flex_1().h(u((rh * 0.5).round().clamp(8.0, 12.0))).rounded(u(3.)).bg(c(pal::LINE2)).child(segs))
             .child(
                 div()
                     .w(u(64.))
                     .flex_none()
                     .text_right()
                     .text_size(u(fs::SM))
-                    .font_family(mono_font())
+                    .nums()
                     .text_color(c(if soft { pal::FAINT } else { pal::SUB }))
                     .child(value_text(total, ratio)),
             )
@@ -170,7 +174,7 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
         .flex_col()
         .size_full()
         .child(legend(p, &x.cols, &inks, x.bucket, b))
-        .child(div().id(("sbars", p.id)).flex_1().min_h_0().overflow_y_scroll().child(list))
+        .child(div().flex_1().min_h_0().child(rows.show(("sbars", p.id), list, p, panel_h, "本")))
         .into_any_element()
 }
 
@@ -221,7 +225,7 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
     const CELL_W: f32 = 64.0;
     let widths: Vec<f32> = x.cols.iter().map(|k| CELL_W.max(label_width(&[k.text(x.bucket)]) + 12.0)).collect();
     let total_w = CELL_W.max(label_width(&[total_word.to_string()]) + 12.0);
-    let num = |d: Div, w: f32| d.w(u(w)).flex_none().px(u(6.)).text_right().font_family(mono_font()).whitespace_nowrap();
+    let num = |d: Div, w: f32| d.w(u(w)).flex_none().px(u(6.)).text_right().nums().whitespace_nowrap();
     let total_cell =
         |v: Option<f64>| num(div(), total_w).h_full().flex().items_center().justify_end().bg(c(pal::SURFACE)).child(value_text(v, ratio));
     let row_head =
@@ -307,7 +311,7 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
                     .items_center()
                     .justify_end()
                     .bg(alpha(pal::DATA, h))
-                    .text_color(c(if h > 0.5 { pal::PANE } else { pal::TXT }))
+                    .text_color(c(crate::theme::ink_over(pal::DATA, h)))
                     .child(match v {
                         Some(0.0) | None => String::new(),
                         _ => value_text(*v, ratio),

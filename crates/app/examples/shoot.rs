@@ -223,9 +223,9 @@ fn drag_from_sidebar(window: &mut gpui::Window, cx: &mut gpui::App, from: (f32, 
 }
 
 /// 左の欄の「合金」の行（1728×1152 の見本のボード）。
-const ALLOY_ROW: (f32, f32) = (86.0, 494.0);
+const ALLOY_ROW: (f32, f32) = (86.0, 466.0);
 /// 左の欄の「良品」の行。
-const GOOD_ROW: (f32, f32) = (86.0, 777.0);
+const GOOD_ROW: (f32, f32) = (86.0, 750.0);
 
 /// 複合グラフ: 件数の推移を、合金で積み上げた棒と良品の割合の線（右の目盛り）にして、幅いっぱいに広げる。
 fn combo(cx: &mut gpui::App, edit: bool) {
@@ -373,9 +373,9 @@ fn scenes() -> Vec<Scene> {
         // スライサー（設備の CR1・CR2 を選んだ。散布図などほかのパネルが絞られる）
         ("slicer", true, Some(|_, cx| slicer(cx))),
         // 列「合金」を、設備ごとの横棒の上へ引いた途中（受け口が、落とした後の言葉で並ぶ）
-        ("colput", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1469.0, 475.0)))),
-        // 列「合金」を、空いた所へ引いた途中（できるパネルの影と名前。ほかのパネルは先に寄る）
-        ("colnew", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (500.0, 816.0)))),
+        ("colput", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1469.0, 400.0)))),
+        // 列「合金」を、下の「新しいパネルとして下に足す」受け口へ引いた途中
+        ("colnew", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (900.0, 1118.0)))),
         // 列「合金」を、絞り込みの帯へ引いた途中
         ("colfilter", true, Some(|window, cx| drag_from_sidebar(window, cx, ALLOY_ROW, (1210.0, 82.0)))),
         // 横棒を外して、Ctrl+Z で戻した後（何を戻したかと「やり直す」。上の ↶ ↷ にも何が戻るかが出る）
@@ -396,11 +396,13 @@ fn scenes() -> Vec<Scene> {
         ("ganttweek", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Week), false))),
         ("gantthour", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Hour), false))),
         ("ganttback", true, Some(|_, cx| gantt_back(cx))),
+        // 「＋ パネルを足す」を押した後（足したパネルまで送り、組む欄を開く）
+        ("addpanel", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx)))),
         ("combo", true, Some(|_, cx| combo(cx, false))),
         ("comboedit", true, Some(|_, cx| combo(cx, true))),
         ("pareto", true, Some(|_, cx| pareto(cx))),
         // 推移へ「良品」を引いた途中（「線を重ねる（複合グラフに）」が出る）
-        ("comboput", true, Some(|window, cx| drag_from_sidebar(window, cx, GOOD_ROW, (734.0, 470.0)))),
+        ("comboput", true, Some(|window, cx| drag_from_sidebar(window, cx, GOOD_ROW, (734.0, 400.0)))),
         (
             "editor",
             true,

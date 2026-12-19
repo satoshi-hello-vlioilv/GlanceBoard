@@ -9,7 +9,7 @@
 
 use super::{MainView, column_note, grouped};
 use crate::state::{Data, state};
-use crate::theme::{alpha, c, fs, mono_font, pal, u};
+use crate::theme::{Nums, alpha, c, fs, pal, u};
 use crate::widgets::{Ico, btn, btn_icon, btn_primary, btn_quiet, heading, kind_mark, tip};
 use gb_core::board::Board;
 use gb_core::profile::ColumnStat;
@@ -269,7 +269,7 @@ impl MainView {
                         .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .child(v.clone()),
                 )
-                .child(div().flex_none().text_size(u(fs::SM)).font_family(mono_font()).text_color(c(pal::SUB)).child(format!(
+                .child(div().flex_none().text_size(u(fs::SM)).nums().text_color(c(pal::SUB)).child(format!(
                     "{} · {:.0}%",
                     grouped(*n),
                     *n as f64 * 100.0 / total.max(1) as f64
@@ -291,7 +291,7 @@ impl MainView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(div().id("pick-vals").flex_1().min_h_0().overflow_y_scroll().px(u(6.)).children(rows).when(hidden > 0, |d| {
+            .child(div().id("pick-vals").flex_1().min_h_0().overflow_y_scroll().px(u(6.)).pb(u(8.)).children(rows).when(hidden > 0, |d| {
                 d.child(
                     div()
                         .px(u(10.))

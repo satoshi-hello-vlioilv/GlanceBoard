@@ -8,7 +8,7 @@
 //! - 最後の区切りがまだ途中（最新の日の朝まで など）なら、その棒・線は淡く描く。途中の小さな値を「落ちた」と読ませない
 //!   （目は濃さの違いを先に拾う。淡い = まだ決まっていない、と言葉でも控えに添える）。
 
-use crate::theme::{alpha, c, fs, mono_font, pal, u};
+use crate::theme::{Nums, alpha, c, fs, pal, u};
 use crate::widgets::tip;
 use gpui::prelude::*;
 use gpui::{AnyElement, Bounds, PathBuilder, Pixels, SharedString, Window, canvas, div, point, px, relative};
@@ -352,7 +352,7 @@ pub fn empty(text: &str) -> gpui::Div {
 
 /// 等幅の数の字（表）。
 pub fn mono(text: String) -> gpui::Div {
-    div().font_family(mono_font()).child(text)
+    div().nums().child(text)
 }
 
 #[cfg(test)]

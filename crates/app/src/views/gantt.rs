@@ -275,6 +275,8 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
                     .line_height(u(LEVEL_H - 3.))
                     .text_color(c(pal::PANE))
                     .whitespace_nowrap()
+                    // 入らない字は「…」で切る（途中で黙って切れると、別のロット番号に読める）
+                    .text_ellipsis()
                     .when_some(bar.label.clone().filter(|_| w_px >= 44.0), |d, t| d.child(t))
                     .tooltip(tip(bar_tip(bar, &names[i], split_word.filter(|_| p.split.is_some()))))
             }),
