@@ -8,7 +8,7 @@
 
 use super::charts::{self, Line, Points, value_text};
 use super::cross;
-use crate::state::state;
+use crate::state::{Pan, state};
 use crate::theme::{alpha, c, fs, mono_font, pal, u};
 use crate::widgets::{btn_quiet, tip};
 use gb_core::board::{Board, Panel, Period, View};
@@ -19,6 +19,7 @@ use gb_core::table::Kind;
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, Pixels, Point, SharedString, div, point, relative};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// 「前の 30 日より」など（前の期間と比べた言葉）。
@@ -96,14 +97,25 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
     parts.join(" · ")
 }
 
-/// パネル 1 枚。
 /// パネルの幅（px）がこれより狭いと、見出しの操作は ✎ だけにし（写す・外すは組む欄にもある）、数字の横の小さな推移を出さない。
 /// 狭いパネルで字と線が重なったり、見出しが「重…」まで切れたりしないように（読めない物は出さない）。
 pub const NARROW_PX: f32 = 280.0;
 
+/// パネルの外にあって、どのパネルにも同じ物（ボードには入れない見方など）。
+#[derive(Clone, Copy)]
+pub struct Seen<'a> {
+    /// 表全体の列の性質（色分けの値の色を、表全体で多い順に決めるため）
+    pub stats: &'a [ColumnStat],
+    /// ガントを左右へ送った所（パネルごと）
+    pub pans: &'a HashMap<u64, Pan>,
+    /// 答えが古い（数え直している）
+    pub stale: bool,
+}
+
+/// パネル 1 枚。
 /// `size` はパネルの外枠の幅と高さ（px）。引くときに、指について動く札をパネルと同じ大きさにする。
-/// stats は表全体の列の性質（色分けの値の色を、表全体で多い順に決めるため）。
-pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], editing: bool, stale: bool, size: (f32, f32)) -> AnyElement {
+pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool, size: (f32, f32)) -> AnyElement {
+    let Seen { stats, pans, stale } = *seen;
     let order = p.split.as_deref().and_then(|c| stats.iter().find(|s| s.name == c)).map_or(&[][..], |s| s.top.as_slice());
     let id = p.id;
     let narrow = size.0 < NARROW_PX;
@@ -217,7 +229,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, stats: &[ColumnStat], edit
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
         },
         Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b),
-        Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0),
+        Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, pans.get(&id).copied().unwrap_or_default()),
         Some(Out::Rows(r)) => table(id, r).into_any_element(),
     };
     div()
