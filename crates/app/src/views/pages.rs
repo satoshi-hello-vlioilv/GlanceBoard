@@ -6,11 +6,11 @@
 //! - 1 ページでも札を出す（ページという物があることを、使う前から見せる）。
 //! - 外すのは確かめずに外し、知らせから元に戻せる（確かめの窓で手を止めない）。
 
+use super::MainView;
 use super::panel::PanelDrag;
-use super::{MainView, PAD};
 use crate::state::state;
 use crate::theme::{c, fs, pal, u};
-use crate::widgets::{Ico, btn, btn_icon, btn_quiet, heading, labeled, seg, seg_btn, tip};
+use crate::widgets::{Ico, btn, btn_icon, btn_quiet, heading, icon, labeled, seg, seg_btn, tip};
 use gb_core::board::Board;
 use gpui::prelude::*;
 use gpui::{ClickEvent, Context, FontWeight, Pixels, Point, div, px};
@@ -37,6 +37,7 @@ impl MainView {
     }
 
     /// 升の上のページの札。右の端に、1 画面に収める・下へ積むの切り替え。
+    /// ページの札（期間の帯の右に並べる。上の帯を 2 段にして升を広く取る。v0.10.0）と、1 画面に収める／下へ積む。
     pub(super) fn page_tabs(&self, b: &Board, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let n = b.page_count();
         let moving = n > 1 && self.live.as_ref().is_some_and(|l| !l.resize());
@@ -46,38 +47,31 @@ impl MainView {
             let label = div()
                 .flex()
                 .items_baseline()
-                .gap(u(6.))
-                .child(div().text_size(u(fs::MD)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(b.page_name(i)))
-                .child(div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(count.to_string()));
-            div()
-                .id(("page", i as usize))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(u(2.))
-                .h(u(34.))
-                .pl(u(12.))
-                .pr(u(if on { 4. } else { 12. }))
-                .border_b_2()
-                .border_color(if on { c(pal::ACC) } else { gpui::transparent_black() })
-                .text_color(if on { c(pal::ACC) } else { c(pal::SUB) })
-                .cursor_pointer()
-                .when(!on, |d| d.hover(|s| s.text_color(c(pal::TXT)).bg(c(pal::LINE2))))
-                .rounded_t(u(6.))
-                .tooltip(tip(if on {
-                    "二度押しで名前・並べ替え・外す"
-                } else {
-                    "押してこのページへ（二度押しで名前など）"
-                }))
-                .child(label)
+                .gap(u(5.))
+                .child(div().when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(b.page_name(i)))
+                .child(div().text_size(u(fs::XS)).text_color(c(if on { pal::ACC } else { pal::FAINT })).child(format!("{count} 枚")));
+            seg_btn(("page", i as usize), label, on)
+                .when(on, |d| d.pr(u(2.)))
+                // ページの窓を開いている間は吹き出しを出さない（窓の見出しに重なる）
+                .when(self.page_menu.is_none(), |d| {
+                    d.tooltip(tip(if on {
+                        "このページ（二度押しで名前・並べ替え・削除）"
+                    } else if n > 1 {
+                        "押してこのページへ（Ctrl+PageUp / PageDown でも移れます）"
+                    } else {
+                        "押してこのページへ"
+                    }))
+                })
                 .when(on, |d| {
                     d.child(
-                        btn_quiet(("page-menu", i as usize), "▾").min_w(u(22.)).h(u(22.)).tooltip(tip("名前・並べ替え・外す")).on_click(
-                            cx.listener(move |me, e: &ClickEvent, _, cx| {
+                        btn_quiet(("page-menu", i as usize), "▾")
+                            .min_w(u(20.))
+                            .h(u(20.))
+                            .when(self.page_menu.is_none(), |d| d.tooltip(tip("名前・並べ替え・削除")))
+                            .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 me.open_page_menu(i, Some(e.position()), cx)
-                            }),
-                        ),
+                            })),
                     )
                 })
                 .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
@@ -98,33 +92,17 @@ impl MainView {
         div()
             .flex()
             .flex_none()
-            .items_end()
-            .gap(u(2.))
-            .h(u(42.))
-            .pl(u(PAD - 4.))
-            .pr(u(PAD))
-            .border_b_1()
-            .border_color(c(pal::LINE))
-            .children(tabs)
+            .items_center()
+            .gap(u(8.))
+            .when(moving, |d| d.child(div().text_size(u(fs::SM)).text_color(c(pal::ACC)).child("札へ落とすと、そのページへ移ります")))
+            .child(seg().children(tabs))
             .child(
-                btn_quiet("add-page", labeled(Ico::Plus, "ページ", pal::FAINT))
-                    .text_size(u(fs::SM))
-                    .mb(u(4.))
-                    .ml(u(6.))
+                btn_icon("add-page", Ico::Plus)
                     .tooltip(tip("ページを足す（見る物ごとにボードを分ける。絞り込みは全ページに効く）"))
                     .on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_page(cx))),
             )
-            .child(div().flex_1())
-            .child(div().mb(u(10.)).mr(u(12.)).text_size(u(fs::SM)).text_color(c(pal::FAINT)).child(if moving {
-                "札へ落とすと、そのページへ移ります"
-            } else if self.fit_failed {
-                "パネルが多いので、収まらない分は下へ続きます"
-            } else if n > 1 {
-                "Ctrl+PageUp / PageDown でページを移る"
-            } else {
-                ""
-            }))
-            .child(fit_switch(b.scroll))
+            .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)))
+            .child(fit_switch(b.scroll, self.fit_failed, self.narrow))
     }
 
     /// ページの窓（名前・並べ替え・外す）。
@@ -169,7 +147,7 @@ impl MainView {
                 } else {
                     format!("パネル {count} 枚も外れます（知らせから元に戻せます）")
                 }))
-                .child(btn("page-drop", "このページを外す").text_color(c(pal::BAD)).on_click(cx.listener(move |me, _, _, cx| {
+                .child(btn("page-drop", "このページを削除").text_color(c(pal::BAD)).on_click(cx.listener(move |me, _, _, cx| {
                     me.page_menu = None;
                     state(cx).update(cx, |s, cx| s.remove_page(page, cx));
                 })))
@@ -206,18 +184,46 @@ impl MainView {
 }
 
 /// 1 画面に収める（段の高さを画面に合わせる）か、下へ積む（段の高さを決めて、はみ出た分は下へ送る）か。
-fn fit_switch(scroll: bool) -> impl IntoElement {
+/// failed: 1 画面に収めようとして、段が細かくなりすぎるので下へ続けている。選んだ印のまま黙らず、琥珀で「下へ続く」と見せる
+/// （選んだ物と見えている物が食い違わない。v0.10.0）。
+/// compact: 狭い窓では印だけにする（言葉は吹き出し）。
+fn fit_switch(scroll: bool, failed: bool, compact: bool) -> impl IntoElement {
     let set = |v: bool| move |_: &ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| state(cx).update(cx, |s, cx| s.set_scroll(v, cx));
-    seg()
-        .mb(u(4.))
-        .child(
-            seg_btn("fit", labeled(Ico::Fit, "1 画面に収める", if scroll { pal::SUB } else { pal::ACC }), !scroll)
-                .tooltip(tip("パネルの高さを画面に合わせ、ボード全体を 1 画面で見る（大きさは升の割合のまま）"))
+    let over = failed && !scroll;
+    // 収まらないことは、切り替えの字を替えずに、横の小さな知らせで言う（押せる物と、今の様子を見分けられるように）
+    let status = over.then(|| {
+        div()
+            .id("fit-over")
+            .flex()
+            .items_center()
+            .gap(u(4.))
+            .text_size(u(fs::SM))
+            .text_color(c(pal::PICK_INK))
+            .child(icon(Ico::Warn, 13.).text_color(c(pal::PICK)))
+            .when(!compact, |d| d.child("下へ続く"))
+            .tooltip(tip(
+                "パネルが多く、読める高さでは 1 画面に入らないので、入らない分は下へ続けています（パネルを減らすか、ページに分けると収まります）",
+            ))
+    });
+    div().flex().items_center().gap(u(8.)).children(status).child(
+        seg()
+            .child(
+                seg_btn(
+                    "fit",
+                    labeled(Ico::Fit, if compact { "" } else { "1 画面に収める" }, if scroll { pal::SUB } else { pal::ACC }),
+                    !scroll,
+                )
+                .tooltip(tip("1 画面に収める: パネルの高さを画面に合わせ、ボード全体を 1 画面で見る（大きさは升の割合のまま）"))
                 .on_click(set(false)),
-        )
-        .child(
-            seg_btn("stack", labeled(Ico::Stack, "下へ積む", if scroll { pal::ACC } else { pal::SUB }), scroll)
-                .tooltip(tip("パネルの高さを決めて、いくつでも下へ積む（はみ出した分は下へ送って見る）"))
+            )
+            .child(
+                seg_btn(
+                    "stack",
+                    labeled(Ico::Stack, if compact { "" } else { "下へ積む" }, if scroll { pal::ACC } else { pal::SUB }),
+                    scroll,
+                )
+                .tooltip(tip("下へ積む: パネルの高さを決めて、いくつでも下へ積む（はみ出した分は下へ送って見る）"))
                 .on_click(set(true)),
-        )
+            ),
+    )
 }

@@ -26,6 +26,8 @@ const LEVEL_H: f32 = 18.0;
 const UNIT_MIN: f32 = 14.0;
 /// 軸の字の帯の高さ（px）。
 const AXIS_H: f32 = 22.0;
+/// 棒に字を書く最小の幅（px）。
+const LABEL_MIN_PX: f32 = 44.0;
 
 /// 目盛りの字が重ならない間隔（px）。
 fn label_px(b: Bucket) -> f32 {
@@ -101,10 +103,14 @@ fn end_index(ticks: &[i64], fit: usize, end: Option<i64>) -> usize {
 /// 窓の終わりは end（None なら最新の側）。終わりを時刻で持つので、目盛りを替えても同じ辺りを見せ続ける。
 pub fn visible(g: &Gantt, chosen: bool, track_w: f32, end: Option<i64>) -> Window {
     let all = ticks(g.bucket, g.span);
-    let fit = (track_w / UNIT_MIN).floor().max(1.0) as usize;
+    // 時刻の目盛りは 1 つを広めに取る（1 時間ほどの棒に、ロット番号などの字が入る幅）
+    let unit_min = if g.bucket == Bucket::Hour { UNIT_MIN * 2.5 } else { UNIT_MIN };
+    let fit = (track_w / unit_min).floor().max(1.0) as usize;
     if !chosen || all.len() <= fit {
         return Window { span: g.span, cut: None };
     }
+    // 初め（最新の側）は、いちばん新しい時刻を含む区切りまで（その先の、まだ来ていない時間を空けて見せない）
+    let end = end.or_else(|| g.latest.map(|l| g.bucket.next(g.bucket.floor(l))));
     let end = end_index(&all, fit, end);
     let span = (all[end - fit].max(g.span.0), all.get(end).copied().unwrap_or(g.span.1));
     Window { span, cut: Some(Cut { ticks: Rc::new(all), end, fit }) }
@@ -140,7 +146,9 @@ fn bar_tip(bar: &Bar, lane: &str, split: Option<(&str, String)>) -> String {
 
 /// ガントチャート。width はパネルの外枠の幅（px）。
 /// pan は左右へ送った所（目盛りが入りきらないときだけ使う）。
-pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: f32, pan: Pan) -> AnyElement {
+/// body_h: 中身の高さ（px）。行が入りきらないとき、下に何行あるかを言うのに使う。
+pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (f32, f32), body_h: f32, pan: Pan) -> AnyElement {
+    let (width, panel_h) = size;
     if g.lanes.is_empty() {
         let why = if g.bad > 0 {
             format!("この期間には描ける棒がありません（終了が開始より前の行が {} 行）", g.bad)
@@ -156,26 +164,27 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
     let label_w = label_width(&names).min(width * 0.3);
     // パネルの中の余白（左右 16px・枠 1px）と、名前と軸の間
     let track_w = (width - 34.0 - label_w - 10.0).max(80.0);
-    let Window { span, cut } = visible(g, p.bucket.is_some(), track_w, pan.end);
+    // 目盛りを選んだとき、または棒が短くて自動で細かい目盛りになったときは、入る分だけの窓（左右へ送る）
+    let windowed = p.bucket.is_some() || g.bucket < Bucket::auto(g.span.1 - g.span.0);
+    let Window { span, cut } = visible(g, windowed, track_w, pan.end);
     let len = (span.1 - span.0).max(1) as f64;
     let frac = |t: i64| ((t - span.0) as f64 / len).clamp(0.0, 1.0) as f32;
     let all_ticks = ticks(g.bucket, span);
     let unit = track_w / all_ticks.len().max(1) as f32;
     let every = (label_px(g.bucket) / unit).ceil().max(1.0) as usize;
     let line_every = (6.0 / unit).ceil().max(1.0) as usize;
+    // 棒が細かすぎて字も入らず、段が重なって粒の壁になるなら、棒の代わりに区切りごとの本数を濃さで見せる
+    // （読めない棒を並べない。目盛りを細かくすると棒に戻る。v0.10.0 の 8 回目の評価）
+    let dense = is_dense(g, span, track_w);
+    let cells = dense.then(|| counts(g, span, (track_w / CELL_PX).floor().max(1.0) as usize));
 
     // 軸の字（重ならない間隔ごと）
     let axis = div().relative().h(u(AXIS_H)).border_b_1().border_color(c(pal::LINE)).children(
         all_ticks.iter().enumerate().filter(|(i, t)| i % every == 0 && **t >= span.0).map(|(_, &t)| {
-            div()
-                .absolute()
-                .left(relative(frac(t)))
-                .top_0()
-                .pl(u(3.))
-                .text_size(u(fs::XS))
-                .text_color(c(pal::SUB))
-                .whitespace_nowrap()
-                .child(g.bucket.label_of(t))
+            let at = div().absolute().top_0().pl(u(3.)).text_size(u(fs::XS)).text_color(c(pal::SUB)).whitespace_nowrap();
+            // 右の端に近い字は、右へそろえて切らない
+            let f = frac(t);
+            if f > 1.0 - label_px(g.bucket) / track_w { at.right(u(0.)) } else { at.left(relative(f)) }.child(g.bucket.label_of(t))
         }),
     );
     // 目盛りの縦線（行の後ろ）と、最新の時刻の線
@@ -198,54 +207,61 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
                 .map(|l| div().absolute().top_0().bottom_0().left(relative(frac(l))).w(u(2.)).bg(alpha(pal::PICK, 0.8))),
         );
 
-    let row_h = |levels: u16| levels as f32 * LEVEL_H + 6.0;
-    let lane_names = div().flex_none().w(u(label_w)).flex().flex_col().child(div().h(u(AXIS_H))).children(g.lanes.iter().enumerate().map(
-        |(i, lane)| {
-            let name = names[i].clone();
-            let picked = lane.key.is_value() && b.is_picked(&group, &name);
-            let soft = faded(b, &group, &lane.key) && !picked;
-            let row = div()
-                .id(("glane", p.id * 1000 + i as u64))
-                .h(u(row_h(lane.levels)))
-                .flex()
-                .items_center()
-                .pr(u(6.))
-                .border_b_1()
-                .border_color(c(pal::LINE2))
-                .text_size(u(fs::SM))
-                .text_color(c(if picked {
-                    pal::PICK_INK
-                } else if soft {
-                    pal::FAINT
-                } else {
-                    pal::TXT
-                }))
-                .when(picked, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(name.clone());
-            if p.group.is_some() && lane.key.is_value() {
-                let (col, val) = (group.clone(), name.clone());
-                row.cursor_pointer()
-                    .hover(|s| s.bg(alpha(pal::ACC, 0.06)))
-                    .tooltip(tip(if picked {
-                        format!("「{name}」の絞り込みを外す")
-                    } else {
-                        format!("「{name}」でボード全体を絞る")
-                    }))
-                    .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.toggle_value(&col, &val, cx)))
-                    .into_any_element()
+    let row_h = |levels: u16| if dense { DENSE_H } else { levels as f32 * LEVEL_H + 6.0 };
+    let lane_names = div().flex_none().w(u(label_w)).flex().flex_col().children(g.lanes.iter().enumerate().map(|(i, lane)| {
+        let name = names[i].clone();
+        let picked = lane.key.is_value() && b.is_picked(&group, &name);
+        let soft = faded(b, &group, &lane.key) && !picked;
+        let row = div()
+            .id(("glane", p.id * 1000 + i as u64))
+            .h(u(row_h(lane.levels)))
+            .flex()
+            // 名前は行の上にそろえる（行が高いと真ん中の名前が下の端で切れて読めない。行の頭の 1 段目と並ぶ）
+            .items_start()
+            .pt(u(4.))
+            .pr(u(6.))
+            .border_b_1()
+            .border_color(c(pal::LINE2))
+            .text_size(u(fs::SM))
+            .text_color(c(if picked {
+                pal::PICK_INK
+            } else if soft {
+                pal::FAINT
             } else {
-                row.into_any_element()
-            }
-        },
-    ));
+                pal::TXT
+            }))
+            .when(picked, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(name.clone());
+        if p.group.is_some() && lane.key.is_value() {
+            let (col, val) = (group.clone(), name.clone());
+            row.cursor_pointer()
+                .hover(|s| s.bg(alpha(pal::ACC, 0.06)))
+                .tooltip(tip(if picked {
+                    format!("「{name}」の絞り込みを外す")
+                } else {
+                    format!("「{name}」でボード全体を絞る")
+                }))
+                .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.toggle_value(&col, &val, cx)))
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }));
 
     let lanes = g.lanes.iter().enumerate().map(|(i, lane)| {
         let soft_lane = faded(b, &group, &lane.key) && !(lane.key.is_value() && b.is_picked(&group, &names[i]));
-        div().relative().h(u(row_h(lane.levels))).border_b_1().border_color(c(pal::LINE2)).children(
-            lane.bars.iter().enumerate().filter(|(_, bar)| bar.to > span.0 && bar.from < span.1).map(|(j, bar)| {
+        if let Some((n_cells, top, counts)) = &cells {
+            return dense_lane(p.id, i, &names[i], &counts[i], *top, *n_cells, span, soft_lane).into_any_element();
+        }
+        div()
+            .relative()
+            .h(u(row_h(lane.levels)))
+            .border_b_1()
+            .border_color(c(pal::LINE2))
+            .children(lane.bars.iter().enumerate().filter(|(_, bar)| bar.to > span.0 && bar.from < span.1).map(|(j, bar)| {
                 let key = g.keys.get(bar.color as usize);
                 let ink = colors.get(bar.color as usize).copied().unwrap_or(pal::DATA);
                 let soft = soft_lane || key.is_some_and(|k| faded(b, &split, k));
@@ -275,14 +291,37 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
                     .line_height(u(LEVEL_H - 3.))
                     .text_color(c(pal::PANE))
                     .whitespace_nowrap()
-                    .when_some(bar.label.clone().filter(|_| w_px >= 44.0), |d, t| d.child(t))
+                    // 入らない字は「…」で切る（途中で黙って切れると、別のロット番号に読める）
+                    .text_ellipsis()
+                    .when_some(bar.label.clone().filter(|_| w_px >= LABEL_MIN_PX), |d, t| d.child(t))
                     .tooltip(tip(bar_tip(bar, &names[i], split_word.filter(|_| p.split.is_some()))))
-            }),
-        )
+            }))
+            .into_any_element()
     });
-    let track = div().flex_1().min_w_0().flex().flex_col().child(axis).child(div().relative().child(grid).children(lanes));
+    let track = div().flex_1().min_w_0().flex().flex_col().child(div().relative().child(grid).children(lanes));
+    // 目盛りの字は、行を縦に送っても残す（送った行がいつの事か分からなくならない）
+    let header = div().flex().flex_none().gap(u(10.)).child(div().flex_none().w(u(label_w))).child(div().flex_1().min_w_0().child(axis));
 
     let mut note = vec![];
+    // 行は、まるごと入るだけ見せる（下の端で棒が半分に切れない）。入らない行は「あと n 行を見る」で伸ばす
+    let room = body_h - if g.keys.is_empty() || dense { 0.0 } else { 26.0 } - if cut.is_some() { 58.0 } else { 0.0 } - AXIS_H - 22.0 - 24.0;
+    let heights: Vec<f32> = g.lanes.iter().map(|l| row_h(l.levels)).collect();
+    let (mut shown_h, mut shown) = (0.0, 0);
+    for h in &heights {
+        if shown > 0 && shown_h + h > room {
+            break;
+        }
+        shown_h += h;
+        shown += 1;
+    }
+    let hidden = g.lanes.len() - shown;
+    let more = (hidden > 0).then(|| {
+        let rest_px: f32 = heights[shown..].iter().sum();
+        super::panel::more_button("gantt-more", p.id, hidden, "行", (rest_px / super::panel::px_per_row(p, panel_h)).ceil() as u16, 20.0)
+    });
+    if dense {
+        note.push("棒が細かいので、区切りごとの本数を濃さで見せています（目盛りを細かくすると棒で見られます）".to_string());
+    }
     if g.rest_lanes > 0 {
         note.push(format!("棒の多い {} 行（ほか {} 行は省いた）", g.lanes.len(), g.rest_lanes));
     }
@@ -302,15 +341,112 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
         .flex()
         .flex_col()
         .size_full()
-        .when(!g.keys.is_empty(), |d| d.child(legend(p, &g.keys, &colors, None, b)))
+        .when(!g.keys.is_empty() && !dense, |d| d.child(legend(p, &g.keys, &colors, None, b)))
         .children(cut.as_ref().map(|k| nav(p.id, g, k, span, label_w).on_scroll(wheel(p.id, k, unit))))
-        .child(div().id(("gantt", p.id)).flex_1().min_h_0().overflow_y_scroll().child(match &cut {
-            // 送れるときは、横のホイールで送る（縦のホイールは行を送る。中の物が先に受ける）
-            Some(k) => body.on_scroll(wheel(p.id, k, unit)),
-            None => body,
-        }))
+        .child(header)
+        .child(
+            div()
+                .id(("gantt", p.id))
+                .when(more.is_some(), |d| d.flex_none().h(u(shown_h)))
+                .when(more.is_none(), |d| d.flex_1())
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(match &cut {
+                    // 送れるときは、横のホイールで送る（縦のホイールは行を送る。中の物が先に受ける）
+                    Some(k) => body.on_scroll(wheel(p.id, k, unit)),
+                    None => body,
+                }),
+        )
+        .children(more)
         .children(foot)
         .into_any_element()
+}
+
+/// 本数で見せるときの、1 区切りの幅（px）と行の高さ（px）。
+const CELL_PX: f32 = 26.0;
+const DENSE_H: f32 = 30.0;
+
+/// 棒の真ん中の太さが字の入らない細さで、しかも段が 4 つ以上重なる行がある（粒の壁になる）。
+fn is_dense(g: &Gantt, span: (i64, i64), track_w: f32) -> bool {
+    let len = (span.1 - span.0).max(1) as f32;
+    let widths: Vec<f32> = g
+        .lanes
+        .iter()
+        .flat_map(|l| &l.bars)
+        .filter(|b| b.to > span.0 && b.from < span.1)
+        .map(|b| (b.to.min(span.1) - b.from.max(span.0)) as f32 / len * track_w)
+        .collect();
+    if widths.is_empty() {
+        return false;
+    }
+    let mut sorted = widths;
+    sorted.sort_by(f32::total_cmp);
+    sorted[sorted.len() / 2] < LABEL_MIN_PX && g.lanes.iter().any(|l| l.levels >= 4)
+}
+
+/// 行ごと・区切りごとに、そこにかかる棒の数（区切りの数・いちばん多い数・行ごとの数）。
+fn counts(g: &Gantt, span: (i64, i64), n: usize) -> (usize, usize, Vec<Vec<usize>>) {
+    let step = ((span.1 - span.0) as f64 / n as f64).max(1.0);
+    let cell = |t: i64| (((t - span.0) as f64 / step).floor().max(0.0) as usize).min(n - 1);
+    let rows: Vec<Vec<usize>> = g
+        .lanes
+        .iter()
+        .map(|l| {
+            let mut v = vec![0; n];
+            for b in l.bars.iter().filter(|b| b.to > span.0 && b.from < span.1) {
+                // 終わりは含まない（ちょうど区切りで終わる棒を、次の区切りに数えない）
+                for c in &mut v[cell(b.from.max(span.0))..=cell((b.to - 1).min(span.1 - 1))] {
+                    *c += 1;
+                }
+            }
+            v
+        })
+        .collect();
+    let top = rows.iter().flatten().copied().max().unwrap_or(0).max(1);
+    (n, top, rows)
+}
+
+/// 本数で見せる行: 区切りごとの升を、多いほど濃く。数は升に書き、指を乗せると、いつ・何本かを出す。
+#[allow(clippy::too_many_arguments)]
+fn dense_lane(
+    pid: u64,
+    i: usize,
+    name: &str,
+    counts: &[usize],
+    top: usize,
+    n: usize,
+    span: (i64, i64),
+    soft: bool,
+) -> impl IntoElement + use<> {
+    let step = (span.1 - span.0) as f64 / n as f64;
+    div().relative().h(u(DENSE_H)).border_b_1().border_color(c(pal::LINE2)).children(
+        counts.iter().enumerate().filter(|(_, k)| **k > 0).map(move |(k, &cnt)| {
+            let share = cnt as f32 / top as f32;
+            let a = if soft { 0.06 + 0.2 * share } else { 0.12 + 0.78 * share };
+            let (from, to) = (span.0 + (k as f64 * step) as i64, span.0 + ((k + 1) as f64 * step) as i64);
+            div()
+                .id(("gcell", (pid * 1000 + i as u64) * 10_000 + k as u64))
+                .absolute()
+                .left(relative(k as f32 / n as f32))
+                .w(relative(1.0 / n as f32))
+                .top(u(4.))
+                .bottom(u(4.))
+                .px(u(1.))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(u(3.))
+                        .bg(alpha(pal::DATA, a))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(u(fs::XS))
+                        .text_color(c(if a > 0.5 { pal::PANE } else { pal::TXT }))
+                        .child(cnt.to_string()),
+                )
+                .tooltip(tip(format!("{name} · {}: {cnt} 本", time::date_span(from, to - 1))))
+        }),
+    )
 }
 
 /// 左右へ送る帯: 「◀ 前へ・次へ ▶」と見ている所の字・「最新へ」、その下に全期間の帯（棒の多さと、今見ている所の枠）。
@@ -485,9 +621,10 @@ mod tests {
         let hour = g(Bucket::Hour, 30);
         let w = visible(&hour, true, 700.0, None);
         let k = w.cut.clone().unwrap();
-        assert_eq!((k.fit, k.end, k.ticks.len()), (50, 720, 720));
+        // 時刻の目盛りは 1 つ 35px（14px × 2.5）: 700px に 20 時間
+        assert_eq!((k.fit, k.end, k.ticks.len()), (20, 720, 720));
         assert_eq!(w.span.1, hour.span.1, "終わりはそのまま");
-        assert_eq!(w.span.1 - w.span.0, 50 * HOUR);
+        assert_eq!(w.span.1 - w.span.0, 20 * HOUR);
         assert!(k.at_end() && !k.at_start());
         assert_eq!(visible(&hour, false, 700.0, None).cut, None, "自動の目盛りは切らない");
         // どの目盛りも、区切りは範囲の中で順に並ぶ
@@ -503,16 +640,16 @@ mod tests {
     fn paging_moves_by_most_of_a_window_and_stops_at_the_ends() {
         let hour = g(Bucket::Hour, 30);
         let k = visible(&hour, true, 700.0, None).cut.unwrap();
-        assert_eq!(k.page(), 37);
+        assert_eq!(k.page(), 15);
         // 前へ 2 回
         let back = k.moved(k.moved(None, -k.page()), -k.page());
         let w = visible(&hour, true, 700.0, back);
         let k2 = w.cut.clone().unwrap();
-        assert_eq!(k2.end, 720 - 74);
-        assert_eq!(w.span, (hour.span.0 + (720 - 74 - 50) * HOUR, hour.span.0 + (720 - 74) * HOUR));
+        assert_eq!(k2.end, 720 - 30);
+        assert_eq!(w.span, (hour.span.0 + (720 - 30 - 20) * HOUR, hour.span.0 + (720 - 30) * HOUR));
         // 前の窓と 1/4 は重なる（どこから続くかが分かる）
         let prev = visible(&hour, true, 700.0, k.moved(None, -k.page())).span;
-        assert!(prev.0 < w.span.1 && w.span.1 - prev.0 == 13 * HOUR);
+        assert!(prev.0 < w.span.1 && w.span.1 - prev.0 == 5 * HOUR);
         // 端: 古い側はそれ以上行かない。新しい側の端は None（最新の側 = 読み直して増えた分にもついていく）
         let far = k.moved(None, -10_000);
         assert!(visible(&hour, true, 700.0, far).cut.unwrap().at_start());
@@ -542,5 +679,21 @@ mod tests {
         let t = ticks(Bucket::Day, x.span);
         assert_eq!(density(&x, &t, 10), vec![1, 2, 1, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(density(&x, &t, 5), vec![2, 1, 0, 0, 0]);
+    }
+
+    /// 細かすぎる棒は本数で見せる: 区切りにかかる棒を数え、ちょうど区切りで終わる棒は次の区切りに数えない。
+    #[test]
+    fn dense_bars_are_counted_per_cell() {
+        let a = parse("2026-10-01").unwrap();
+        let bar = |from: i64, to: i64, level: u16| Bar { from, to, open: false, level, color: 0, label: None };
+        let mut x = g(Bucket::Week, 4);
+        x.span = (a, a + 4 * DAY);
+        x.lanes[0].bars = vec![bar(a, a + DAY, 0), bar(a + HOUR, a + 2 * HOUR, 1), bar(a + 3 * DAY, a + 4 * DAY, 0)];
+        x.lanes[0].levels = 4;
+        let (n, top, rows) = counts(&x, x.span, 4);
+        assert_eq!((n, top), (4, 2));
+        assert_eq!(rows[0], vec![2, 0, 0, 1]);
+        assert!(is_dense(&x, x.span, 40.0), "細い棒が多く段が重なる");
+        assert!(!is_dense(&x, x.span, 4000.0), "字が入る太さなら棒のまま");
     }
 }

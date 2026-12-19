@@ -482,6 +482,64 @@ pub struct Fit {
     pub r: f64,
 }
 
+/// 分布（ヒストグラム）の答え: きりのよい幅の区切りごとの行の数と、平均・ばらつき。
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Hist {
+    /// 区切りの頭（edges[k]〜edges[k+1] が k 番目。最後の区切りは終わりも含む）
+    pub edges: Vec<f64>,
+    pub counts: Vec<u64>,
+    /// 値のある行の数・値の空いた行の数
+    pub n: usize,
+    pub blank: usize,
+    pub mean: f64,
+    /// 標準偏差（ばらつき。n−1 で割る）
+    pub sd: f64,
+    pub min: f64,
+    pub max: f64,
+    /// 区切りの字の小数の桁
+    pub digits: usize,
+}
+
+/// 区切りの数の目安（値の数から。少ないと形が見えず、多いと山がぎざぎざになる）。
+pub const HIST_BINS: (usize, usize) = (6, 30);
+
+/// 数の列の分布。区切りの幅は 1・2・2.5・5 × 10 のべき（読める字の区切り）。
+pub fn histogram(t: &Table, rows: &[u32], column: &str) -> Result<Hist, String> {
+    let c = t.need(column)?;
+    if !c.kind().is_numeric() {
+        return Err(format!("列「{column}」は数の列ではありません（分布は数の列で描きます）"));
+    }
+    let vals: Vec<f64> = rows.iter().filter_map(|&r| c.num(r as usize)).filter(|v| v.is_finite()).collect();
+    let n = vals.len();
+    let blank = rows.len() - n;
+    if n == 0 {
+        return Ok(Hist { blank, ..Default::default() });
+    }
+    let (min, max) = vals.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, z), v| (a.min(*v), z.max(*v)));
+    let mean = vals.iter().sum::<f64>() / n as f64;
+    let sd = if n > 1 { (vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt() } else { 0.0 };
+    // 区切りの数: スタージェスの目安（log2 n + 1）を範囲に収める
+    let want = ((n as f64).log2().ceil() as usize + 1).clamp(HIST_BINS.0, HIST_BINS.1);
+    let span = max - min;
+    let step = if span > 0.0 {
+        let raw = span / want as f64;
+        let p = 10f64.powf(raw.log10().floor());
+        [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * p).find(|s| *s >= raw).unwrap_or(10.0 * p)
+    } else {
+        1.0
+    };
+    let lo = (min / step).floor() * step;
+    // 最後の区切りは終わりも含む（いちばん大きい値が区切りの境なら、1 つだけの区切りを足さない）
+    let k = (((max - lo) / step).ceil() as usize).max(1);
+    let mut counts = vec![0u64; k];
+    for v in &vals {
+        counts[(((v - lo) / step).floor() as usize).min(k - 1)] += 1;
+    }
+    let edges: Vec<f64> = (0..=k).map(|i| lo + i as f64 * step).collect();
+    let digits = (-step.log10().floor()).max(0.0) as usize + usize::from(step / 10f64.powf(step.log10().floor()) == 2.5);
+    Ok(Hist { edges, counts, n, blank, mean, sd, min, max, digits })
+}
+
 /// 行ごとの点を集める。横は数か日時の列、縦は数の列。split（列と色の数）で色を分ける。
 pub fn scatter(t: &Table, rows: &[u32], x: &str, y: &str, split: Option<(&str, usize)>, limit: usize) -> Result<Scatter, String> {
     let (cx, cy) = (t.need(x)?, t.need(y)?);
@@ -936,6 +994,21 @@ mod tests {
         assert_eq!(sorted_rows(&t, &all, Some(("重量", true)), 3), vec![2, 0, 1]);
         assert_eq!(sorted_rows(&t, &all, Some(("重量", false)), 6).last(), Some(&4), "値なしは最後");
         assert_eq!(time_span(&t, None, "開始"), Some((parse("2026-10-01 08:00").unwrap(), parse("2026-10-04 23:00").unwrap())));
+    }
+
+    #[test]
+    fn histogram_counts_rows_in_round_steps() {
+        let t = table();
+        let all = select(&t, &[]).unwrap();
+        // 重量(10,5,20,1,-,4): 幅 5 の区切り 0〜20。20 はいちばん上の区切りに入る
+        let h = histogram(&t, &all, "重量").unwrap();
+        assert_eq!((h.n, h.blank), (5, 1));
+        assert_eq!(h.edges, vec![0., 5., 10., 15., 20.]);
+        assert_eq!(h.counts, vec![2, 1, 1, 1]);
+        assert!((h.mean - 8.0).abs() < 1e-9 && h.sd > 0.0);
+        assert!(histogram(&t, &all, "設備").is_err(), "文字の列は分布にできない");
+        let one = histogram(&t, &all[..1], "重量").unwrap();
+        assert_eq!((one.counts.len(), one.sd), (1, 0.0), "1 つの値でも 1 本の棒");
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub const KEEP: usize = 100;
 struct Step {
     /// 変える前（やり直しの側では、戻す前）
     board: Board,
-    /// 何をしたか（「「設備ごとの件数」を外す」）
+    /// 何をしたか（「「設備ごとの件数」を削除」）
     words: String,
     /// まとめてよい変更かを見分ける印（した事の種類とパネルの番号。見出しを打つ間に言葉が変わってもまとまる）
     kind: String,
@@ -50,6 +50,11 @@ impl History {
         self.fwd.clear();
         self.last = Some(at);
         true
+    }
+
+    /// 少し前（まとめる間の 2 倍まで）に変更を積んだか。人の操作に続いて起きた事か、開いた・窓を変えただけで起きた事かを見分ける。
+    pub fn recent(&self, at: Instant) -> bool {
+        self.last.is_some_and(|l| at.saturating_duration_since(l) < MERGE_WITHIN * 2)
     }
 
     /// 1 つ前へ戻す。戻した先のボードと、何を戻したかを返す。now は今のボード（やり直しのために取っておく）。
@@ -105,13 +110,13 @@ fn change(before: &Board, after: &Board) -> Option<(String, String)> {
             "ページを足す".into()
         } else {
             let lost = (0..before.page_count()).find(|&i| !after.pages.contains(&before.page_name(i)) || i >= after.page_count());
-            lost.map_or("ページを外す".into(), |i| format!("ページ「{}」を外す", before.page_name(i)))
+            lost.map_or("ページを削除".into(), |i| format!("ページ「{}」を削除", before.page_name(i)))
         });
     }
     match (gone.len(), new.len()) {
         (0, 0) => {}
-        (1, 0) => return said(format!("「{}」を外す", title(gone[0]))),
-        (n, 0) => return said(format!("パネル {n} 枚を外す")),
+        (1, 0) => return said(format!("「{}」を削除", title(gone[0]))),
+        (n, 0) => return said(format!("パネル {n} 枚を削除")),
         (0, 1) => return said(format!("「{}」を作る", title(new[0]))),
         (0, n) => return said(format!("パネル {n} 枚を作る")),
         _ => return said("ボードを組み直す".into()),
@@ -169,13 +174,16 @@ fn change(before: &Board, after: &Board) -> Option<(String, String)> {
         ([p], _) | (_, [p]) => Some(p.1),
         _ => None,
     };
+    // 並び・大きさの変更は、続けて少しずつしたら 1 つにまとめる（矢印で動かす・広げる。押された物が伸びて空きを埋めると、
+    // どの物の大きさが変わったかは 1 押しごとに違うので、まとめの印はパネルを問わない）
+    let layout = |w: String| Some((w, "layout".to_string()));
     if let Some(b) = one {
-        return on(format!("「{}」の大きさを変える", title(b)), "size", b.id);
+        return layout(format!("「{}」の大きさを変える", title(b)));
     }
     if before.name != after.name {
         return said("ボードの名前を変える".into());
     }
-    said("パネルの並びを変える".into())
+    layout("パネルの並びを変える".into())
 }
 
 #[cfg(test)]
@@ -212,7 +220,7 @@ mod tests {
         assert!(words.starts_with("期間を"));
         let (back, words) = h.undo(&back).unwrap();
         assert_eq!(back, a);
-        assert_eq!(words, format!("「{gone}」を外す"));
+        assert_eq!(words, format!("「{gone}」を削除"));
         assert!(h.undo(&back).is_none());
         // やり直すと、戻した順の逆で進む
         let (fwd, _) = h.redo(&back).unwrap();

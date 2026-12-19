@@ -8,7 +8,7 @@
 use super::{MainView, floating, grouped, popover};
 use crate::state::{Data, state};
 use crate::theme::{c, fs, pal, u};
-use crate::widgets::{Ico, Tone, btn, btn_icon, btn_primary, btn_quiet, chip, heading, tip};
+use crate::widgets::{Ico, Tone, btn, btn_icon, btn_primary, btn_quiet, check_box, chip, heading, tip};
 use gb_core::board::{Board, SourceRef};
 use gb_core::combine::{self, KeyGuess, Link};
 use gb_core::load::{self, TableInfo};
@@ -326,11 +326,7 @@ impl MainView {
                 .cursor_pointer()
                 .when(on, |r| r.bg(c(pal::ACC_SOFT)))
                 .hover(|st| st.bg(c(pal::ACC_SOFT)))
-                .child(div().text_size(u(fs::MD)).text_color(c(if on { pal::ACC } else { pal::REST })).child(if on {
-                    "☑"
-                } else {
-                    "☐"
-                }))
+                .child(check_box(on, pal::ACC, 16.))
                 .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_size(u(fs::MD)).child(words)).when(
                     !g.unique && !multi,
                     |e| {

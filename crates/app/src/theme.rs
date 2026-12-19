@@ -99,13 +99,35 @@ pub fn ui_font() -> SharedString {
     if cfg!(windows) { "Yu Gothic UI".into() } else { std::env::var("GB_UI_FONT").unwrap_or_else(|_| "Noto Sans CJK JP".into()).into() }
 }
 
-/// 数の字体（等幅。表の数の桁がそろう）。
-pub fn mono_font() -> SharedString {
-    if cfg!(windows) { "Consolas".into() } else { "DejaVu Sans Mono".into() }
+/// 数の字（v0.10.0 から、等幅の字体をやめ、本文と同じ字体で数字の幅だけそろえる〈tabular figures〉）。
+/// 字体が 2 つ混ざると古く見え、桁は数字の幅がそろえば右寄せでそろう。
+pub trait Nums: gpui::Styled + Sized {
+    fn nums(self) -> Self {
+        self.font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+    }
 }
+
+impl<T: gpui::Styled> Nums for T {}
 
 pub fn c(v: u32) -> Hsla {
     gpui::rgb(v).into()
+}
+
+/// 色 base を白地に a の濃さで塗った升に載せる字の色（白か本文の色の、見分けやすい方。WCAG の明るさの比で選ぶ）。
+/// 濃さの境を決め打ちにすると、色によっては薄い升に白い字が載って読めない（v0.9.0 の評価）。
+pub fn ink_over(base: u32, a: f32) -> u32 {
+    fn lum(rgb: [f32; 3]) -> f32 {
+        let f = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2])
+    }
+    let ch = |v: u32, k: u32| ((v >> k) & 0xff) as f32 / 255.0;
+    let a = a.clamp(0.0, 1.0);
+    let bg = [16, 8, 0].map(|k| 1.0 - a + a * ch(base, k));
+    let ratio = |x: f32, y: f32| (x.max(y) + 0.05) / (x.min(y) + 0.05);
+    let l = lum(bg);
+    let white = ratio(l, 1.0);
+    let dark = ratio(l, lum([16, 8, 0].map(|k| ch(pal::TXT, k))));
+    if white > dark { pal::PANE } else { pal::TXT }
 }
 
 /// 色に透けを付ける。
@@ -121,7 +143,7 @@ pub fn apply(cx: &mut App) {
     let t = Theme::global_mut(cx);
     t.font_family = ui_font();
     t.font_size = px(fs::MD);
-    t.mono_font_family = mono_font();
+    t.mono_font_family = if cfg!(windows) { "Consolas".into() } else { "DejaVu Sans Mono".into() };
     t.mono_font_size = px(fs::SM);
     t.radius = px(RADIUS);
     t.radius_lg = px(RADIUS_LG);
@@ -200,5 +222,21 @@ mod tests {
             assert!(ratio(f, PANE) >= 4.0, "色分けの {i} 番目が白の上で薄い: {:.2}", ratio(f, PANE));
             assert!(f != PICK && f != BAD, "色分けに琥珀・赤は使わない");
         }
+    }
+}
+
+#[cfg(test)]
+mod ink_tests {
+    use super::*;
+
+    /// 薄い升は本文の色、濃い升は白（間で切り替わり、薄い升に白い字は載らない）。
+    #[test]
+    fn text_over_heat_cells_stays_readable() {
+        assert_eq!(ink_over(pal::DATA, 0.1), pal::TXT);
+        assert_eq!(ink_over(pal::DATA, 0.4), pal::TXT);
+        assert_eq!(ink_over(pal::DATA, 0.95), pal::PANE);
+        // 濃さを上げると、一度だけ白に替わる
+        let flips = (0..=20).map(|i| ink_over(pal::DATA, i as f32 / 20.0)).collect::<Vec<_>>().windows(2).filter(|w| w[0] != w[1]).count();
+        assert_eq!(flips, 1);
     }
 }

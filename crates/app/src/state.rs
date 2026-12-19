@@ -64,6 +64,8 @@ impl Data {
 pub struct Note {
     pub text: String,
     pub bad: bool,
+    /// 失敗ではないが、気にかけてほしい（琥珀）
+    pub warn: bool,
     pub act: Option<NoteAct>,
     pub at: Instant,
 }
@@ -108,6 +110,8 @@ pub struct AppState {
     history: History,
     /// ガントを左右へ送った所（パネルごと）。見方なのでボードには入れない（元に戻すの歴史にも、保存にも）
     pub pans: HashMap<u64, Pan>,
+    /// 見せたいパネル（足した・写したばかり）。升はそこまで送って見せる（足した物が画面の外で、気づけないのを防ぐ）
+    pub reveal: Option<u64>,
     /// 数え直しの番号（古い答えを捨てる）
     eval_gen: u64,
     /// 前に数えた答え（その時の表と組で。表が替わったら使わない）
@@ -229,6 +233,7 @@ impl AppState {
             note: None,
             history: History::default(),
             pans: HashMap::new(),
+            reveal: None,
             eval_gen: 0,
             memo: None,
             load_gen: 0,
@@ -435,6 +440,36 @@ impl AppState {
         self.put_board(b, cx);
     }
 
+    /// 1 画面に収める型で、見ているページを cap 段に収まるよう低くする（画面の大きさから決まる事なので、歴史には積まない。
+    /// 元に戻すと前の形に戻り、また収める）。変えたら true。
+    pub fn fit_to(&mut self, cap: u16, cx: &mut Context<Self>) -> bool {
+        let Some(before) = self.board.clone() else { return false };
+        let mut b = before.clone();
+        let stats = self.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
+        if b.scroll || !b.squeeze_page(b.page, cap, suggest::fit_floor(&stats)) {
+            return false;
+        }
+        let n = b.panels.iter().zip(&before.panels).filter(|(a, z)| a.at.map(|r| r.h) != z.at.map(|r| r.h)).count();
+        // 人が動かした・広げた・足した直後なら、その変更とまとめて歴史に積み（戻すと詰める前の形）、低くしたと知らせる。
+        // 開いた・窓の大きさを変えただけなら黙って収める（頼んでいない変更を戻せる物として見せない）
+        let now = Instant::now();
+        let after_edit = self.history.recent(now);
+        if after_edit {
+            self.history.record(&before, &b, now);
+        }
+        // 低くしても下限で止まり、まだ収まらないこともある。そのときは「収めた」と言わない（帯の「下へ続く」と食い違わせない）
+        let fits = layout::depth(&b.page_rects(b.page)) <= cap;
+        self.put_board(b, cx);
+        if after_edit {
+            if fits {
+                self.say(format!("1 画面に収まるよう、パネル {n} 枚を低くしました（「戻す」で元に戻ります）"), false, cx);
+            } else {
+                self.warn(format!("パネル {n} 枚を低くしても 1 画面に入らないので、下へ続けています"), cx);
+            }
+        }
+        true
+    }
+
     /// ボードを置き換えて、覚えに書いて数え直す（歴史には積まない）。
     fn put_board(&mut self, b: Board, cx: &mut Context<Self>) {
         self.saved.put(b.clone());
@@ -472,7 +507,7 @@ impl AppState {
         if relink {
             self.reload(cx);
         }
-        self.post(Note { text, bad: false, act: Some(act), at: Instant::now() }, cx);
+        self.post(Note { text, bad: false, warn: false, act: Some(act), at: Instant::now() }, cx);
     }
 
     /// 戻すと何が戻るか・やり直すと何が起きるか（ボタンの説明に）。
@@ -522,9 +557,21 @@ impl AppState {
     pub fn add_panel(&mut self, column: Option<&str>, cx: &mut Context<Self>) {
         let Some(p) = self.new_panel(column) else { return };
         let id = p.id;
-        self.with_time_column(p.view, cx, |b| b.panels.push(Panel { page: b.page, ..p }));
+        // 横棒は、棒の本数に合う高さで置く（大きな空きを持ったパネルで、ボードを 1 画面からはみ出させない）
+        let rows = self.data.as_ref().and_then(|d| suggest::bar_rows(&p, &d.stats)).filter(|_| p.view == View::Bar);
+        self.with_time_column(p.view, cx, |b| {
+            b.panels.push(Panel { page: b.page, ..p });
+            b.settle();
+            if let Some(h) = rows
+                && let Some(r) = b.panel(id).and_then(|p| p.at)
+            {
+                b.place(id, Rect { h, ..r });
+            }
+            b.widen_into_row(id);
+        });
         self.editing = Some(id);
-        self.say("パネルを足しました。右の欄で組み直せます".into(), false, cx);
+        self.reveal = Some(id);
+        self.say("パネルを足しました。右の欄で設定を変えられます".into(), false, cx);
     }
 
     /// 列を升の空いた所へ落とした（その列に合う見せ方のパネルを、落とした所に作る）。
@@ -555,11 +602,15 @@ impl AppState {
         if let Some(s) = column.and_then(|c| d.stat(c)) {
             return Some(slot::for_column(id, s));
         }
+        // まだボードに無い項目の列。名前の列（設備・品種など）を、数の列（種類が少なくて項目にもなる幅など）より先に
         let used: Vec<&str> = b.panels.iter().filter_map(|p| p.group.as_deref()).collect();
+        let fresh = |s: &&gb_core::profile::ColumnStat| s.categorical && !s.identifier && !used.contains(&s.name.as_str());
         let g = d
             .stats
             .iter()
-            .find(|s| s.categorical && !s.identifier && !used.contains(&s.name.as_str()))
+            .filter(fresh)
+            .find(|s| s.kind == Kind::Text)
+            .or(d.stats.iter().find(fresh))
             .or(d.stats.iter().find(|s| s.categorical));
         Some(match g {
             Some(g) => slot::for_column(id, g),
@@ -587,19 +638,30 @@ impl AppState {
         });
     }
 
+    /// パネルを下へ伸ばす（入りきらない中身を見せる。下の物は押し下げる）。
+    pub fn grow_panel(&mut self, id: u64, rows: u16, cx: &mut Context<Self>) {
+        self.edit(cx, |b| {
+            if let Some(r) = b.panel(id).and_then(|p| p.at) {
+                b.place(id, Rect { h: r.h + rows, ..r });
+            }
+        });
+    }
+
     /// パネルを外す（「元に戻す」で戻せる）。
     pub fn remove_panel(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(title) = self.board.as_ref().and_then(|b| b.panel(id)).map(|p| p.title()) else { return };
         if self.editing == Some(id) {
             self.editing = None;
         }
-        self.remove(format!("「{title}」を外しました"), cx, |b| b.panels.retain(|p| p.id != id));
+        self.remove(format!("「{title}」を削除しました"), cx, |b| {
+            b.remove_panel(id);
+        });
     }
 
     /// 外す（パネル・ページ）。外す前のボードを覚え、「元に戻す」付きで知らせる。
     fn remove(&mut self, text: String, cx: &mut Context<Self>, f: impl FnOnce(&mut Board)) {
         self.edit(cx, f);
-        self.post(Note { text, bad: false, act: Some(NoteAct::Undo), at: Instant::now() }, cx);
+        self.post(Note { text, bad: false, warn: false, act: Some(NoteAct::Undo), at: Instant::now() }, cx);
     }
 
     /// ガントの見ている所を変える（見方だけ。数え直さない）。
@@ -665,9 +727,9 @@ impl AppState {
             self.editing = None;
         }
         let text = if n == 0 {
-            format!("「{name}」を外しました")
+            format!("「{name}」を削除しました")
         } else {
-            format!("「{name}」をパネル {n} 枚ごと外しました")
+            format!("「{name}」をパネル {n} 枚ごと削除しました")
         };
         self.remove(text, cx, |b| {
             b.remove_page(page);
@@ -732,7 +794,8 @@ impl AppState {
         self.edit(cx, |b| new = b.duplicate(id));
         if new.is_some() {
             self.editing = new;
-            self.say("パネルを写して、すぐ下に置きました".into(), false, cx);
+            self.reveal = new;
+            self.say("パネルを複製して、すぐ下に置きました".into(), false, cx);
         }
     }
 
@@ -823,12 +886,21 @@ impl AppState {
 
     pub fn set_editing(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
         self.editing = id;
+        // 組むパネルが画面の外なら、そこまで送る（組む欄だけ開いて、どのパネルか見えないのを防ぐ）
+        if id.is_some() {
+            self.reveal = id;
+        }
         cx.notify();
     }
 
     /// 知らせを出す。
     pub fn say(&mut self, text: String, bad: bool, cx: &mut Context<Self>) {
-        self.post(Note { text, bad, act: None, at: Instant::now() }, cx);
+        self.post(Note { text, bad, warn: false, act: None, at: Instant::now() }, cx);
+    }
+
+    /// 気にかけてほしい知らせ（失敗ではない）。
+    pub fn warn(&mut self, text: String, cx: &mut Context<Self>) {
+        self.post(Note { text, bad: false, warn: true, act: None, at: Instant::now() }, cx);
     }
 
     /// 知らせを出し、少ししたら消す（後から出た知らせは消さない）。

@@ -8,7 +8,7 @@
 //! - 最後の区切りがまだ途中（最新の日の朝まで など）なら、その棒・線は淡く描く。途中の小さな値を「落ちた」と読ませない
 //!   （目は濃さの違いを先に拾う。淡い = まだ決まっていない、と言葉でも控えに添える）。
 
-use crate::theme::{alpha, c, fs, mono_font, pal, u};
+use crate::theme::{Nums, alpha, c, fs, pal, u};
 use crate::widgets::tip;
 use gpui::prelude::*;
 use gpui::{AnyElement, Bounds, PathBuilder, Pixels, SharedString, Window, canvas, div, point, px, relative};
@@ -41,6 +41,13 @@ pub struct Points {
     pub unit: String,
     /// 最後の区切りが途中なら、データがどこまでか（「12/18 03:53」）
     pub through: Option<String>,
+    /// 描く所の高さ（px、だいたい）。縦の目盛りの字を、重ならない間隔に間引くのに使う
+    pub height: f32,
+}
+
+/// 縦の目盛りの字を、何本ごとに書くか（字の高さ 16px より詰まるなら間引く。線は全部引く）。
+pub(super) fn label_every(ticks: usize, plot_h: f32) -> usize {
+    ((ticks as f32 * 16.0) / plot_h.max(16.0)).ceil().max(1.0) as usize
 }
 
 /// 目盛り（0〜上端・区切り）。
@@ -115,7 +122,9 @@ pub fn trend(id: SharedString, p: Points, line: bool) -> AnyElement {
         }
         div().id((id.clone(), i)).flex_1().h_full().hover(|s| s.bg(alpha(pal::ACC, 0.06))).tooltip(tip(t))
     }));
-    let y_axis = div().relative().w(u(AXIS_W)).h_full().flex_none().children(tick.iter().map(|&v| {
+    // 目盛りの字が重なるほど低いなら間引く（横の目盛り 18px と上の余白を除いた高さで見る）
+    let every = label_every(tick.len(), p.height - 30.0);
+    let y_axis = div().relative().w(u(AXIS_W)).h_full().flex_none().children(tick.iter().step_by(every).map(|&v| {
         div()
             .absolute()
             .right(u(8.))
@@ -352,7 +361,7 @@ pub fn empty(text: &str) -> gpui::Div {
 
 /// 等幅の数の字（表）。
 pub fn mono(text: String) -> gpui::Div {
-    div().font_family(mono_font()).child(text)
+    div().nums().child(text)
 }
 
 #[cfg(test)]

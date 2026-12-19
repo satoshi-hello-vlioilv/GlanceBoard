@@ -55,13 +55,17 @@ fn tick_text(v: f64, time: bool) -> String {
 const AXIS_W: f32 = 48.0;
 
 /// 散布図。
-pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> AnyElement {
+/// body_h: 中身の高さ（px）。縦の目盛りの字を、重ならない間隔（18px 以上）に間引くのに使う。
+pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board, body_h: f32) -> AnyElement {
     if s.points == 0 {
         return charts::empty("この期間には、両方の値がある行がありません").into_any_element();
     }
     let (x0, x1, xt) = span_ticks(s.x_span);
     let (y0, y1, yt) = span_ticks(s.y_span);
-    let (fx, fy) = (move |v: f64| ((v - x0) / (x1 - x0)) as f32, move |v: f64| ((v - y0) / (y1 - y0)) as f32);
+    // 枠の内側に少し余白を取る（端の値〈0 など〉の点が軸の線の外へはみ出さず、x と y の「0」がぶつからない）
+    const INSET: f64 = 0.03;
+    let fit = move |v: f64, a: f64, z: f64| (INSET + (1.0 - 2.0 * INSET) * (v - a) / (z - a)) as f32;
+    let (fx, fy) = (move |v: f64| fit(v, x0, x1), move |v: f64| fit(v, y0, y1));
     let split = p.split.clone().unwrap_or_default();
     // 点の色（絞り込みの外の色は淡く）
     let colours = inks(&s.keys, order);
@@ -104,7 +108,10 @@ pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> 
     .top_0()
     .left_0()
     .size_full();
-    let y_axis = div().relative().w(u(AXIS_W)).h_full().flex_none().children(yt.iter().map(|&v| {
+    // 図の高さ（凡例・言葉・横の目盛りを除く、だいたい）に入るだけの目盛りの字（端の 0 などは残す）
+    let plot_h = (body_h - 64.0).max(20.0);
+    let step = ((yt.len() as f32 * 18.0) / plot_h).ceil().max(1.0) as usize;
+    let y_axis = div().relative().w(u(AXIS_W)).h_full().flex_none().children(yt.iter().step_by(step).map(|&v| {
         div()
             .absolute()
             .right(u(8.))
@@ -118,7 +125,13 @@ pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board) -> 
     let x_axis = div().pl(u(AXIS_W)).h(u(18.)).child(div().relative().size_full().children(xt.iter().step_by(every).map(|&v| {
         let f = fx(v);
         let at = div().absolute().top_0().whitespace_nowrap().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(tick_text(v, s.x_time));
-        if f > 0.85 { at.right(relative(1.0 - f)) } else { at.left(relative(f)).ml(u(-8.)) }
+        if f > 0.85 {
+            at.right(relative(1.0 - f))
+        } else if f < 0.1 {
+            at.left(relative(f))
+        } else {
+            at.left(relative(f)).ml(u(-8.))
+        }
     })));
     let (xn, yn) = (p.x.clone().unwrap_or_default(), p.measure.column.clone().unwrap_or_default());
     let shown = if s.x.len() < s.points {

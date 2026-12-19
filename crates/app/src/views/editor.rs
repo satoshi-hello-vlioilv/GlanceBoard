@@ -424,7 +424,8 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
     let tile_of = |i: usize, v: View| {
         let on = p.view == v;
         let few_times = time_columns(d).len() < 2;
-        let off = (v.needs_time() && b.time_column.is_none()) || (v == View::Gantt && few_times);
+        let no_numbers = number_columns(d).is_empty();
+        let off = (v.needs_time() && b.time_column.is_none()) || (v == View::Gantt && few_times) || (v == View::Hist && no_numbers);
         let tile = div()
             .id(("view", i))
             .flex()
@@ -444,12 +445,17 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                     .text_size(u(fs::XS))
                     .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .text_color(if on { c(pal::ACC) } else { c(pal::TXT) })
+                    .max_w_full()
                     .whitespace_nowrap()
-                    .child(v.label()),
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(v.short()),
             );
         if off {
             tile.opacity(0.5).tooltip(tip(if v == View::Gantt {
                 "開始と終了の日時の列が 2 つある表で使えます（この表の日時の列は 2 つより少ない）"
+            } else if v == View::Hist {
+                "数の列が無い表なので、分布は描けません"
             } else {
                 "日時の列が無い表なので、推移は描けません"
             }))
@@ -461,52 +467,59 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             gantt_defaults(&mut gantt, d, b.time_column.as_deref());
             let mut combo = p.clone();
             combo_defaults(&mut combo, d, b.time_column.as_deref());
-            tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).tooltip(tip(v.hint())).on_click(move |_, _, cx| {
-                let (cats, nums, gantt, combo) = (cats.clone(), nums.clone(), gantt.clone(), combo.clone());
-                st(
-                    cx,
-                    Box::new(move |p: &mut Panel| {
-                        if p.view != v {
-                            if v == View::Cross {
-                                let g = p.group.clone().or_else(|| cats.first().cloned());
-                                let sp = p
-                                    .split
-                                    .clone()
-                                    .filter(|s| Some(s) != g.as_ref())
-                                    .or_else(|| cats.iter().find(|c| Some(*c) != g.as_ref()).cloned());
-                                (p.group, p.split) = (g, sp);
+            tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).tooltip(tip(format!("{}: {}", v.label(), v.hint()))).on_click(
+                move |_, _, cx| {
+                    let (cats, nums, gantt, combo) = (cats.clone(), nums.clone(), gantt.clone(), combo.clone());
+                    st(
+                        cx,
+                        Box::new(move |p: &mut Panel| {
+                            if p.view != v {
+                                if v == View::Cross {
+                                    let g = p.group.clone().or_else(|| cats.first().cloned());
+                                    let sp = p
+                                        .split
+                                        .clone()
+                                        .filter(|s| Some(s) != g.as_ref())
+                                        .or_else(|| cats.iter().find(|c| Some(*c) != g.as_ref()).cloned());
+                                    (p.group, p.split) = (g, sp);
+                                }
+                                if v == View::Scatter {
+                                    let y = p.measure.column.clone().filter(|c| nums.contains(c)).or_else(|| nums.first().cloned());
+                                    p.x = p.x.clone().filter(|c| nums.contains(c) && Some(c) != y.as_ref());
+                                    p.x = p.x.clone().or_else(|| nums.iter().find(|c| Some(*c) != y.as_ref()).cloned());
+                                    p.measure = Measure { agg: Agg::Mean, column: y };
+                                    p.split = p.split.clone().filter(|s| cats.contains(s));
+                                }
+                                if v == View::Hist {
+                                    let keep = p.x.clone().or_else(|| p.measure.column.clone()).filter(|c| nums.contains(c));
+                                    p.x = keep.or_else(|| nums.first().cloned());
+                                    (p.measure, p.split) = (Measure::count(), None);
+                                }
+                                if v == View::Slicer {
+                                    p.group = p.group.clone().filter(|g| cats.contains(g)).or_else(|| cats.first().cloned());
+                                    p.split = None;
+                                }
+                                if v == View::Gantt {
+                                    (p.start, p.end, p.group, p.label, p.split, p.top) =
+                                        (gantt.start, gantt.end, gantt.group, gantt.label, gantt.split, gantt.top);
+                                }
+                                if v == View::Combo {
+                                    (p.group, p.split, p.layers) = (combo.group, combo.split, combo.layers);
+                                }
+                                p.view = v;
+                                p.size = v.default_size();
+                                // 見せ方に合う大きさへ（左上はそのまま。当たった物は下へ押される）
+                                let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
+                                p.at = p.at.map(|r| Rect { w: s.w, h: s.h, ..r });
                             }
-                            if v == View::Scatter {
-                                let y = p.measure.column.clone().filter(|c| nums.contains(c)).or_else(|| nums.first().cloned());
-                                p.x = p.x.clone().filter(|c| nums.contains(c) && Some(c) != y.as_ref());
-                                p.x = p.x.clone().or_else(|| nums.iter().find(|c| Some(*c) != y.as_ref()).cloned());
-                                p.measure = Measure { agg: Agg::Mean, column: y };
-                                p.split = p.split.clone().filter(|s| cats.contains(s));
-                            }
-                            if v == View::Slicer {
-                                p.group = p.group.clone().filter(|g| cats.contains(g)).or_else(|| cats.first().cloned());
-                                p.split = None;
-                            }
-                            if v == View::Gantt {
-                                (p.start, p.end, p.group, p.label, p.split, p.top) =
-                                    (gantt.start, gantt.end, gantt.group, gantt.label, gantt.split, gantt.top);
-                            }
-                            if v == View::Combo {
-                                (p.group, p.split, p.layers) = (combo.group, combo.split, combo.layers);
-                            }
-                            p.view = v;
-                            p.size = v.default_size();
-                            // 見せ方に合う大きさへ（左上はそのまま。当たった物は下へ押される）
-                            let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
-                            p.at = p.at.map(|r| Rect { w: s.w, h: s.h, ..r });
-                        }
-                    }),
-                )
-            })
+                        }),
+                    )
+                },
+            )
         }
     };
     let groups: [(&str, &[View]); 3] = [
-        ("数と比べ", &[View::Kpi, View::Bar, View::Cross]),
+        ("数と比べ", &[View::Kpi, View::Bar, View::Cross, View::Hist]),
         ("時の流れ", &[View::Column, View::Line, View::Combo, View::Gantt]),
         ("関係・一覧・絞る", &[View::Scatter, View::Table, View::Slicer]),
     ];
@@ -530,7 +543,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         )));
 
     // 何を数えるか
-    let aggs = seg().children(Agg::ALL.into_iter().enumerate().map(|(i, a)| {
+    let aggs = seg().flex_wrap().children(Agg::ALL.into_iter().enumerate().map(|(i, a)| {
         let on = p.measure.agg == a;
         let fit = if a.needs_column() { first_fit(d, a) } else { None };
         let usable = !a.needs_column() || fit.is_some();
@@ -551,7 +564,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
     }));
     let mut what = section(if p.view == View::Combo { "棒で数える物（左の目盛り）" } else { "何を数えるか" }).child(aggs);
     // 散布図は行ごとの値、スライサーは件数なので、数え方は選ばせない
-    let counts = !matches!(p.view, View::Scatter | View::Slicer | View::Gantt);
+    let counts = !matches!(p.view, View::Scatter | View::Slicer | View::Gantt | View::Hist);
     if p.measure.agg.needs_column() {
         let cols = wrap().children(d.stats.iter().enumerate().filter(|(_, s)| p.measure.agg.fits(s.kind)).map(|(i, s)| {
             let on = p.measure.column.as_deref() == Some(s.name.as_str());
@@ -618,7 +631,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         );
     }
     if p.view.needs_time() {
-        let mut s = seg().child(
+        let mut s = seg().flex_wrap().child(
             seg_btn("bucket-auto", "自動", p.bucket.is_none())
                 .tooltip(tip("期間の長さに合わせて、点が読みやすい数になる区切りを選ぶ"))
                 .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))),
@@ -668,6 +681,24 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 ))),
         );
         colored = Some(colors(None));
+    }
+    if p.view == View::Hist {
+        let cols = wrap().children(number_columns(d).into_iter().map(|(i, s)| {
+            let on = p.x.as_deref() == Some(s.name.as_str());
+            let name = s.name.clone();
+            column_chip(("hcol", i), &s.name, s.kind, on, None).on_click(move |_, _, cx| {
+                let name = name.clone();
+                st(cx, Box::new(move |p: &mut Panel| p.x = Some(name)))
+            })
+        }));
+        split = Some(
+            section("値の列（ばらつきを見る数の列）").child(cols).child(
+                div()
+                    .text_size(u(fs::XS))
+                    .text_color(c(pal::SUB))
+                    .child("値をきりのよい幅で区切り、区切りごとの行の数を棒にします。平均とばらつき（σ）は見出しの下に出ます"),
+            ),
+        );
     }
     if p.view == View::Slicer {
         let cols =
@@ -737,15 +768,15 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 .flex()
                 .gap(u(6.))
                 .child(
-                    btn("dup", "写す")
+                    btn("dup", "複製")
                         .tooltip(tip("同じパネルをすぐ下に作る（数え方を少し変えて並べて比べる）"))
                         .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.duplicate_panel(id, cx))),
                 )
                 .child(div().flex_1())
                 .child(
-                    btn("drop", "外す")
+                    btn("drop", "削除")
                         .text_color(c(pal::BAD))
-                        .tooltip(tip("このパネルを外す（知らせから元に戻せます）"))
+                        .tooltip(tip("このパネルを削除する（知らせから元に戻せます）"))
                         .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.remove_panel(id, cx))),
                 ),
         );
@@ -770,7 +801,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                 .px(u(18.))
                 .border_b_1()
                 .border_color(c(pal::LINE))
-                .child(div().flex_1().text_size(u(fs::LG)).font_weight(FontWeight::SEMIBOLD).child("パネルを組む"))
+                .child(div().flex_1().text_size(u(fs::LG)).font_weight(FontWeight::SEMIBOLD).child("パネルの設定"))
                 .child(
                     crate::widgets::btn_primary("done", "できた")
                         .tooltip(tip("閉じる（Esc）。変えた物はもうボードに入っています"))

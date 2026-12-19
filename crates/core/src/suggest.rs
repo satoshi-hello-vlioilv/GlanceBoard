@@ -176,15 +176,44 @@ pub const FIT_DEPTH: u16 = 36;
 /// 横棒のパネルを、棒の本数に合う高さにする（4 種類しかないのに大きな空きを残さない）。
 fn fit_bars(b: &mut Board, stats: &[ColumnStat]) {
     for p in b.panels.iter_mut().filter(|p| p.view == View::Bar) {
-        let Some(n) = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct) else { continue };
-        let lines = n.min(p.top) + usize::from(n > p.top);
-        // 見出し 52px・上下の余白 32px・隙間 14px と、1 本 23px
-        let px = 98.0 + lines as f32 * 23.0;
+        let Some(h) = bar_rows(p, stats) else { continue };
         if let Some(r) = p.at.as_mut() {
-            r.h = ((px / crate::layout::ROW_PX).ceil() as u16).max(View::Bar.min_size().1);
+            r.h = h;
         }
     }
     b.settle();
+}
+
+/// 1 画面に収めるときの、表の中身から決まる下限（段）。横棒は棒が全部見える高さより低くしない
+/// （収めるために項目を隠さない。推移など描き縮めるだけの物から低くする）。
+pub fn fit_floor(stats: &[ColumnStat]) -> impl Fn(&Panel) -> u16 + '_ {
+    // 収めた後の段の高さは下限（FIT_MIN）近くなので、その高さで数える
+    move |p| content_rows(p, stats, crate::layout::FIT_MIN).unwrap_or(0)
+}
+
+/// 行の並ぶ見せ方（横棒・クロス集計・スライサー）が、行を全部見せる高さ（段）。ほかは None。
+/// row_px: 1 段の高さ（px）。
+pub fn content_rows(p: &Panel, stats: &[ColumnStat], row_px: f32) -> Option<u16> {
+    let n = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct)?;
+    // 見出し 52px・上下の余白 32px・隙間 14px と、見せ方ごとの 1 行の高さと、行の外の物（見出しの行・計の行など）
+    let (row, extra, lines) = match p.view {
+        // 1 行は、詰めて全部を見せるときの高さ（横棒 17px・クロス集計 24px・スライサー 19px。panel::Rows）
+        View::Bar => (17.0, 0.0, n.min(p.top) + usize::from(n > p.top)),
+        View::Cross => (24.0, 66.0, n.min(p.top)),
+        View::Slicer => (19.0, 26.0, n.min(p.top)),
+        _ => return None,
+    };
+    let px = 98.0 + extra + lines as f32 * row;
+    Some(((px / row_px).ceil() as u16).max(p.view.min_size().1))
+}
+
+/// 横棒のパネルが、棒の本数（＋「ほか」）をちょうど見せる高さ（段）。項目の列の種類の数が分からなければ None。
+pub fn bar_rows(p: &Panel, stats: &[ColumnStat]) -> Option<u16> {
+    let n = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct)?;
+    let lines = n.min(p.top) + usize::from(n > p.top);
+    // 見出し 52px・上下の余白 32px・隙間 14px と、1 本 23px
+    let px = 98.0 + lines as f32 * 23.0;
+    Some(((px / crate::layout::ROW_PX).ceil() as u16).max(View::Bar.min_size().1))
 }
 
 /// 升の右に穴が残る所は、その左のパネルを穴の端まで広げる（並べ直して、穴が無くなるまで）。
@@ -254,7 +283,7 @@ mod tests {
         assert_eq!(crate::layout::holes(&b.rects()), 0, "{:?}", b.rects());
         // 1 画面に収める目安の段の数に入る（収めても字が読める高さ）
         let depth = crate::layout::depth(&b.rects());
-        assert!(depth <= FIT_DEPTH, "段の数 {depth}");
+        assert!(depth <= FIT_DEPTH, "段の数 {depth}: {:?}", b.rects());
         assert!(crate::layout::fit_row(950.0, depth).is_some_and(|r| r >= 26.0));
     }
 

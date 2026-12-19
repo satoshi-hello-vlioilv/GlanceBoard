@@ -13,7 +13,7 @@
 use super::charts::{self, Line, Points, value_text};
 use super::panel::{label_width, unit};
 use crate::state::state;
-use crate::theme::{alpha, c, fs, mono_font, pal, u};
+use crate::theme::{Nums, alpha, c, fs, pal, u};
 use crate::widgets::tip;
 use gb_core::board::{Board, Panel, View};
 use gb_core::query::{Cross, Key};
@@ -99,7 +99,8 @@ fn breakdown(head: String, x: &Cross, r: usize, ratio: bool, unit: &str) -> Stri
 }
 
 /// 色分けの横棒（積み上げ）。行を押すと項目の値で絞る。
-pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board) -> AnyElement {
+/// body_h・panel_h: 中身とパネルの高さ（px）。行は、ふつうの横棒と同じく、詰めて全部を見せ、入らなければ「あと n 本を見る」。
+pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board, body_h: f32, panel_h: f32) -> AnyElement {
     if x.rows.is_empty() {
         return charts::empty("この期間にはデータがありません").into_any_element();
     }
@@ -109,6 +110,9 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
     let max = x.row_total.iter().flatten().cloned().fold(0.0f64, f64::max).max(1e-9);
     let names: Vec<String> = x.rows.iter().map(|k| k.text(None)).collect();
     let label_w = label_width(&names);
+    // 凡例の 1 行（約 26px）を除いた高さに入れる
+    let rows = super::panel::Rows::fit(names.len(), body_h - 26.0, super::panel::BAR_ROW, super::panel::BAR_ROW_MIN);
+    let rh = rows.h;
     let mut list = div().flex().flex_col().gap(u(1.));
     for (r, k) in x.rows.iter().enumerate() {
         let total = x.row_total[r];
@@ -132,7 +136,7 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
             .flex()
             .items_center()
             .gap(u(8.))
-            .h(u(22.))
+            .h(u(rh - 1.))
             .px(u(4.))
             .rounded(u(4.))
             .child(
@@ -148,14 +152,14 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
                     .text_ellipsis()
                     .child(names[r].clone()),
             )
-            .child(div().flex_1().h(u(12.)).child(segs))
+            .child(div().flex_1().h(u((rh * 0.5).round().clamp(8.0, 12.0))).rounded(u(3.)).bg(c(pal::LINE2)).child(segs))
             .child(
                 div()
                     .w(u(64.))
                     .flex_none()
                     .text_right()
                     .text_size(u(fs::SM))
-                    .font_family(mono_font())
+                    .nums()
                     .text_color(c(if soft { pal::FAINT } else { pal::SUB }))
                     .child(value_text(total, ratio)),
             )
@@ -170,12 +174,12 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
         .flex_col()
         .size_full()
         .child(legend(p, &x.cols, &inks, x.bucket, b))
-        .child(div().id(("sbars", p.id)).flex_1().min_h_0().overflow_y_scroll().child(list))
+        .child(div().flex_1().min_h_0().child(rows.show(("sbars", p.id), list, p, panel_h, "本")))
         .into_any_element()
 }
 
 /// 色分けの推移（縦棒は積み上げ・線は項目ごと）。
-pub fn trend(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board) -> AnyElement {
+pub fn trend(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board, body_h: f32) -> AnyElement {
     let split = p.split.clone().unwrap_or_default();
     let inks = inks(&x.cols, order);
     let lines = x
@@ -190,6 +194,8 @@ pub fn trend(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &B
         ratio,
         unit: unit(p).trim().to_string(),
         through: x.through.map(|t| gb_core::time::short(t, t)),
+        // 凡例の 1 行（約 26px）を除く
+        height: body_h - 26.0,
     };
     div()
         .flex()
@@ -206,7 +212,8 @@ fn heat(v: f64, max: f64) -> f32 {
 }
 
 /// クロス集計の表。行と列の見出しを押すと、その値で絞る。
-pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> AnyElement {
+/// body_h・panel_h: 中身とパネルの高さ（px）。行は横棒と同じく、入るだけの高さ（26〜44px）で全部を見せ、入らなければ「あと n 行を見る」。
+pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool, body_h: f32, panel_h: f32) -> AnyElement {
     if x.rows.is_empty() || x.cols.is_empty() {
         return charts::empty("この期間にはデータがありません").into_any_element();
     }
@@ -221,7 +228,7 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
     const CELL_W: f32 = 64.0;
     let widths: Vec<f32> = x.cols.iter().map(|k| CELL_W.max(label_width(&[k.text(x.bucket)]) + 12.0)).collect();
     let total_w = CELL_W.max(label_width(&[total_word.to_string()]) + 12.0);
-    let num = |d: Div, w: f32| d.w(u(w)).flex_none().px(u(6.)).text_right().font_family(mono_font()).whitespace_nowrap();
+    let num = |d: Div, w: f32| d.w(u(w)).flex_none().px(u(6.)).text_right().nums().whitespace_nowrap();
     let total_cell =
         |v: Option<f64>| num(div(), total_w).h_full().flex().items_center().justify_end().bg(c(pal::SURFACE)).child(value_text(v, ratio));
     let row_head =
@@ -261,8 +268,13 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
             }
         }))
         .child(num(div(), total_w).h_full().flex().items_center().justify_end().bg(c(pal::SURFACE)).child(total_word));
-    // 行はパネルの高さに合わせて伸びる（26〜44px）。表が短くても下に空きを残さず、升が大きくなって濃淡も読みやすい（v0.6.1 R6）
-    let body = div().flex_1().flex().flex_col().children(x.rows.iter().enumerate().map(|(r, k)| {
+    // 行はパネルの高さに合わせて伸びる（26〜44px）。表が短くても下に空きを残さず、升が大きくなって濃淡も読みやすい（v0.6.1 R6）。
+    // 入りきらなければ、隠れた行があると言う（見出し・計の行・言葉の行を除いた高さで決める）
+    let has_note = (x.rest_rows > 0 || x.rest_cols > 0) && !additive;
+    let room = body_h - 28.0 - 28.0 - if has_note { 22.0 } else { 0.0 } - 10.0;
+    let fit = super::panel::Rows::fit(x.rows.len(), room, 44.0, 24.0);
+    let rh = fit.h;
+    let body = div().flex().flex_col().children(x.rows.iter().enumerate().map(|(r, k)| {
         let picked = k.is_value() && b.is_picked(&group, &names[r]);
         let soft = faded(b, &group, k) && !picked;
         let head = row_head(names[r].clone())
@@ -289,9 +301,8 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
         };
         div()
             .flex()
-            .flex_1()
-            .min_h(u(26.))
-            .max_h(u(44.))
+            .flex_none()
+            .h(u(rh))
             .items_center()
             .text_size(u(fs::SM))
             .border_b_1()
@@ -307,7 +318,7 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
                     .items_center()
                     .justify_end()
                     .bg(alpha(pal::DATA, h))
-                    .text_color(c(if h > 0.5 { pal::PANE } else { pal::TXT }))
+                    .text_color(c(crate::theme::ink_over(pal::DATA, h)))
                     .child(match v {
                         Some(0.0) | None => String::new(),
                         _ => value_text(*v, ratio),
@@ -338,14 +349,14 @@ pub fn table(p: &Panel, x: &Cross, ratio: bool, b: &Board, additive: bool) -> An
         .flex_col()
         .size_full()
         .child(
-            div().id(("xtable", p.id)).flex_1().min_h_0().overflow_scroll().child(
+            div().id(("xtable", p.id)).flex_1().min_h_0().overflow_x_scroll().child(
                 div()
                     .flex()
                     .flex_col()
-                    .min_h_full()
+                    .h_full()
                     .min_w(u(head_w + widths.iter().sum::<f32>() + total_w))
                     .child(header)
-                    .child(body)
+                    .child(div().flex_1().min_h_0().child(fit.show(("xrows", p.id), body, p, panel_h, "行")))
                     .child(foot),
             ),
         )

@@ -91,6 +91,8 @@ pub enum View {
     Cross,
     /// 2 つの数の列の関係（行ごとの点と、引いた直線）
     Scatter,
+    /// 1 つの数の列の値の散らばり（区切りごとの行の数。ヒストグラム）
+    Hist,
     /// 項目の値を並べて、押して絞る札（ボード全体に効く）
     Slicer,
     /// 1 行を開始〜終了の棒にして、行の列ごとに時の上へ並べる（ガントチャート）
@@ -100,8 +102,19 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 10] =
-        [View::Kpi, View::Bar, View::Column, View::Line, View::Combo, View::Cross, View::Scatter, View::Gantt, View::Slicer, View::Table];
+    pub const ALL: [View; 11] = [
+        View::Kpi,
+        View::Bar,
+        View::Column,
+        View::Line,
+        View::Combo,
+        View::Cross,
+        View::Hist,
+        View::Scatter,
+        View::Gantt,
+        View::Slicer,
+        View::Table,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -112,9 +125,38 @@ impl View {
             View::Table => "明細",
             View::Cross => "クロス集計",
             View::Scatter => "散布図",
+            View::Hist => "分布",
             View::Slicer => "スライサー",
             View::Gantt => "ガントチャート",
             View::Combo => "複合グラフ",
+        }
+    }
+
+    /// 1 画面に収めるために低くするときの下限（幅・段）。大きさを変えるときの最小より高めにする
+    /// （最小まで潰すと、複合グラフは凡例と目盛りだけ・明細は 1 行だけになり、収めても読めない）。
+    pub fn squeeze_floor(self) -> (u8, u16) {
+        let (w, h) = self.min_size();
+        let floor = match self {
+            View::Gantt => 12,
+            View::Combo | View::Scatter => 9,
+            View::Table => 8,
+            View::Column | View::Line | View::Hist => 7,
+            View::Cross => 6,
+            _ => h,
+        };
+        (w, h.max(floor))
+    }
+
+    /// 低くしても中身が欠けないか（描き縮めるだけの見せ方）。横棒・明細・スライサー・クロス集計・ガントは行が隠れる。
+    pub fn elastic(self) -> bool {
+        matches!(self, View::Column | View::Line | View::Combo | View::Scatter | View::Hist)
+    }
+
+    /// 狭い札に書く短い名前（組む欄の見せ方の札は 4 つ並びで、長い名前は枠からはみ出す）。
+    pub fn short(self) -> &'static str {
+        match self {
+            View::Gantt => "ガント",
+            v => v.label(),
         }
     }
 
@@ -128,6 +170,7 @@ impl View {
             View::Table => "行そのものを、新しい順に見る",
             View::Cross => "設備 × 合金 のように 2 つの項目の組を表で。濃いほど多い",
             View::Scatter => "板厚と重量のように、2 つの数の関係を点で",
+            View::Hist => "板厚のように、1 つの数の値がどこに多いか・どれだけばらつくかを棒で",
             View::Slicer => "値を並べて、押してボード全体を絞る",
             View::Gantt => "1 行を開始〜終了の棒にして、設備などの行ごとに時の上へ並べる",
             View::Combo => "積み上げの棒に、率や累計の線を重ねる。単位の違う線は右の目盛り",
@@ -153,6 +196,7 @@ impl View {
             View::Combo => (8, 6),
             View::Table | View::Cross => (8, 6),
             View::Scatter => (6, 6),
+            View::Hist => (6, 5),
             View::Slicer => (4, 4),
             View::Gantt => (10, 7),
         }
@@ -168,6 +212,7 @@ impl View {
             View::Table => Size { w: 12, h: 3 },
             View::Cross => Size { w: 8, h: 3 },
             View::Scatter => Size { w: 6, h: 3 },
+            View::Hist => Size { w: 6, h: 2 },
             View::Slicer => Size { w: 3, h: 2 },
             View::Gantt => Size { w: 12, h: 3 },
         }
@@ -379,6 +424,7 @@ impl Panel {
                 (Some(x), Some(y)) => format!("{x} と {y}{by}"),
                 _ => "散布図".into(),
             },
+            View::Hist => self.x.as_deref().map_or("分布".into(), |x| format!("{x}の分布")),
             View::Slicer => self.group.as_deref().map_or("スライサー".into(), |g| format!("{g}で絞る")),
             View::Gantt => match &self.group {
                 Some(g) => format!("{g}ごとのガントチャート{by}"),
@@ -518,7 +564,7 @@ impl Board {
         true
     }
 
-    /// パネルをほかのページへ移す（移した先の空いた所に入る）。
+    /// パネルをほかのページへ移す（移した先の空いた所に入る。元のページに残る空きは、となりを伸ばして埋める）。
     pub fn move_to_page(&mut self, id: u64, page: u16) {
         if page >= self.page_count() {
             return;
@@ -526,9 +572,78 @@ impl Board {
         if let Some(p) = self.panel_mut(id)
             && p.page != page
         {
+            let from = p.page;
             p.page = page;
             p.at = None;
+            self.settle();
+            self.close_gaps(from);
         }
+    }
+
+    /// パネルを外す（残る空きは、下の物を上げ、それでも残れば、となりを伸ばして埋める）。外したら true。
+    pub fn remove_panel(&mut self, id: u64) -> bool {
+        let Some(page) = self.panel(id).map(|p| p.page) else { return false };
+        self.panels.retain(|p| p.id != id);
+        self.settle();
+        self.close_gaps(page.min(self.page_count() - 1));
+        true
+    }
+
+    /// パネルを、その段の空いている幅いっぱいまで左右へ広げる（足したパネルが段の 1/3 に置かれ、横に大きな空きが残るのを防ぐ）。
+    pub fn widen_into_row(&mut self, id: u64) {
+        let Some(i) = self.panels.iter().position(|p| p.id == id) else { return };
+        let page = self.panels[i].page;
+        let others: Vec<Rect> = self.indices(page).into_iter().filter(|&j| j != i).map(|j| self.rect(j)).collect();
+        let mut r = self.rect(i);
+        let free = |c: &Rect| !others.iter().any(|o| o.overlaps(c));
+        while r.x + r.w < layout::COLS && free(&Rect { x: r.x + r.w, w: 1, ..r }) {
+            r.w += 1;
+        }
+        while r.x > 0 && free(&Rect { x: r.x - 1, w: 1, ..r }) {
+            r.x -= 1;
+            r.w += 1;
+        }
+        self.panels[i].at = Some(r);
+    }
+
+    /// そのページの段の数を cap 以下にする（1 画面に収める型で、段が細かくなりすぎるとき。layout::squeeze）。変えたら true。
+    /// floor: パネルごとの下限（幅・段）。横棒なら棒が全部見える高さなど、表の中身を知っている側が決める。
+    pub fn squeeze_page(&mut self, page: u16, cap: u16, floor: impl Fn(&Panel) -> u16) -> bool {
+        let before = self.rects();
+        let after = self.squeezed(before.clone(), page, cap, floor);
+        for (p, r) in self.panels.iter_mut().zip(&after) {
+            p.at = Some(*r);
+        }
+        after != before
+    }
+
+    /// 全部の置き場所 all のうち、page のパネルを cap 段に収めた形（ボードは変えない）。引いている間の影にも使う
+    /// （落とした後に収めて形が変わるなら、落とす前の影にもその形を見せる）。
+    pub fn squeezed(&self, mut all: Vec<Rect>, page: u16, cap: u16, floor: impl Fn(&Panel) -> u16) -> Vec<Rect> {
+        let idx = self.indices(page);
+        let mut rects: Vec<Rect> = idx.iter().map(|&i| all[i]).collect();
+        let mins: Vec<(u8, u16)> = idx
+            .iter()
+            .zip(&rects)
+            .map(|(&i, r)| {
+                let p = &self.panels[i];
+                let (w, h) = p.view.squeeze_floor();
+                // 下限は今の高さより高くしない（低くしないだけ）
+                (w, h.max(floor(p)).min(r.h))
+            })
+            .collect();
+        let elastic: Vec<bool> = idx.iter().map(|&i| self.panels[i].view.elastic()).collect();
+        layout::squeeze(&mut rects, &mins, &elastic, cap);
+        for (&i, r) in idx.iter().zip(rects) {
+            all[i] = r;
+        }
+        all
+    }
+
+    /// そのページの空き（下に物があるのに何も無い所）を、となりのパネルを伸ばして埋める。
+    /// 人が置いた大きさを変えるので、物が無くなったとき（外す・ほかのページへ移す）だけに使う。
+    pub fn close_gaps(&mut self, page: u16) {
+        self.settle_page(page, true);
     }
 
     /// 1 ページだけで名前も無ければ、ファイルに書かない（前の版と同じファイル）。
@@ -536,6 +651,11 @@ impl Board {
         if self.pages.len() == 1 && self.pages[0].is_empty() {
             self.pages.clear();
         }
+    }
+
+    /// そのページのパネルの置き場所。
+    pub fn page_rects(&self, page: u16) -> Vec<Rect> {
+        self.indices(page).into_iter().map(|i| self.rect(i)).collect()
     }
 
     /// そのページのパネルの番号（並びの順）。
@@ -552,11 +672,11 @@ impl Board {
             p.page = p.page.min(last);
         }
         for page in 0..=last {
-            self.settle_page(page);
+            self.settle_page(page, false);
         }
     }
 
-    fn settle_page(&mut self, page: u16) {
+    fn settle_page(&mut self, page: u16, stretch: bool) {
         let idx = self.indices(page);
         if idx.iter().all(|&i| self.panels[i].at.is_none()) {
             let cells = flow(&idx.iter().map(|&i| self.panels[i].size).collect::<Vec<_>>(), 12);
@@ -577,6 +697,11 @@ impl Board {
         }
         let mut rects: Vec<Rect> = idx.iter().map(|&i| self.rect(i)).collect();
         layout::compact(&mut rects, None);
+        // ふだんの整えは上へ寄せるだけ。空きへ移す・伸ばすのは、物が無くなったとき（close_gaps）だけ。
+        // 毎回移すと、人がわざと下へ落としたパネルまで、自分の抜けた穴へ戻ってしまう（v0.10.0 の 2 回目の評価 B1）
+        if stretch {
+            layout::fill_holes(&mut rects, None);
+        }
         for (&i, r) in idx.iter().zip(rects) {
             self.panels[i].at = Some(r);
         }
@@ -649,7 +774,7 @@ impl Board {
         let at = p.at?;
         p.id = new;
         if !p.title.trim().is_empty() {
-            p.title = format!("{}（写し）", p.title);
+            p.title = format!("{}（複製）", p.title);
         }
         self.panels.insert(i + 1, p);
         self.place(new, Rect { y: at.bottom(), ..at });
@@ -790,6 +915,44 @@ mod tests {
     fn sample_board() -> Board {
         let t = crate::sample::table(2000, parse("2026-10-02 12:00").unwrap());
         crate::suggest::auto_board(&SourceRef { path: "見本.sqlite3".into(), table: t.name.clone() }, &t, &crate::profile::profile(&t))
+    }
+
+    /// 下へ落としたパネルは、落とした所に留まる（整えで元の穴へ戻らない。影＝結果）。
+    #[test]
+    fn a_panel_dropped_lower_stays_where_the_shadow_was() {
+        let mut b = sample_board();
+        b.settle();
+        for k in 0..b.panels.len() {
+            let mut c = b.clone();
+            let id = c.panels[k].id;
+            let r = c.panels[k].at.unwrap();
+            let target = Rect { x: (layout::COLS - r.w).min(8), y: layout::depth(&c.rects()).saturating_sub(4), ..r };
+            let shadow = c.preview(id, target);
+            c.place(id, target);
+            c.settle();
+            assert_eq!(c.rects(), shadow, "{k}");
+        }
+    }
+
+    /// 外したり、ほかのページへ移したりしても、残ったパネルの間に空きを残さない（v0.10.0）。
+    #[test]
+    fn removing_or_moving_away_leaves_no_holes() {
+        for k in 0..sample_board().panels.len() {
+            let mut b = sample_board();
+            b.settle();
+            let id = b.panels[k].id;
+            assert!(b.remove_panel(id));
+            b.settle();
+            assert_eq!(layout::holes(&b.rects()), 0, "{k} を外した: {:?}", b.rects());
+            let mut b = sample_board();
+            b.settle();
+            b.add_page();
+            let id = b.panels[k].id;
+            b.move_to_page(id, 1);
+            b.settle();
+            let left: Vec<Rect> = b.panels.iter().filter(|p| p.page == 0).filter_map(|p| p.at).collect();
+            assert_eq!(layout::holes(&left), 0, "{k} を移した: {left:?}");
+        }
     }
 
     /// 古いボード（置き場所なし）は、前と同じ並びのまま今の升へ移る。

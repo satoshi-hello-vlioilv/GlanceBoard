@@ -12,7 +12,7 @@ use super::{MainView, PAD};
 use crate::state::state;
 use crate::theme::fs;
 use crate::theme::{alpha, c, pal, u};
-use crate::widgets::btn;
+use crate::widgets::{Ico, btn, icon};
 use gb_core::board::{Board, Panel};
 use gb_core::eval::BoardOut;
 use gb_core::layout::{self, COLS, ROW_PX, Rect};
@@ -137,6 +137,8 @@ impl MainView {
             let size = layout::from_legacy(0, 0, size.w, size.h);
             inside.then(|| column_target(b, size, pos, f32::from(e.bounds.size.width) / COLS as f32, row))
         });
+        // 下の「新しいパネルとして下に足す」受け口の上では、升の受け口を出さない（どちらに落ちるかを 1 つにする）
+        let over = over.filter(|_| !self.on_band);
         if self.col_live.as_ref().map(|l| (&l.name, l.over)) != Some((&name, over)) {
             self.col_live = Some(ColLive { name, over });
             cx.notify();
@@ -152,6 +154,34 @@ impl MainView {
         cx.notify();
     }
 
+    /// 段の高さ: 1 画面に収めるなら、落ち着いた形（引いている途中の形ではない）の段の数を、升の見えている高さに合わせる。
+    /// 引いている間は変えない（指の下で升の大きさが変わると、狙った所がずれる）。
+    /// 上の帯（「1 画面に収める／収まらず下へ続く」）より先に決める（後で決めると、帯が 1 回遅れて事実と食い違う）。
+    pub(super) fn update_fit(&mut self, b: &Board, cx: &mut Context<Self>) {
+        if self.live.is_some() || self.col_live.is_some() {
+            return;
+        }
+        let settled: Vec<Rect> = b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == b.page).map(|(_, r)| r).collect();
+        let avail = self.grid_h.get() - 2.0 * PAD;
+        let depth = layout::depth(&settled);
+        let fit = (!b.scroll).then(|| layout::fit_row(avail, depth)).flatten();
+        self.fit_failed = !b.scroll && fit.is_none() && avail > 0.0;
+        self.row_px = fit.unwrap_or(ROW_PX);
+        // 収まらなければ、パネルを低くして収める（収める型なのに溢れるのを、使う人に任せない）。同じ形・同じ大きさでは 1 度だけ
+        if self.fit_failed {
+            let cap = (avail / layout::FIT_MIN).floor() as u16;
+            let key = (cap, depth, b.page, settled.len());
+            if self.squeezed != Some(key) {
+                self.squeezed = Some(key);
+                cx.defer(move |cx| {
+                    state(cx).update(cx, |s, cx| {
+                        s.fit_to(cap, cx);
+                    })
+                });
+            }
+        }
+    }
+
     pub(super) fn grid(
         &mut self,
         b: &Board,
@@ -165,6 +195,7 @@ impl MainView {
         if !cx.has_active_drag() {
             self.live = None;
             self.col_live = None;
+            self.on_band = false;
         }
         let live = self.live.as_ref().map(|l| (l.id, l.resize));
         // 列を引いている: 列の性質と、指の下
@@ -173,8 +204,18 @@ impl MainView {
             Some((s, l.over))
         });
         let mut new_at = None;
+        // 1 画面に収める型で、落とした後に収めて形が変わるなら、影にもその形を見せる（影＝結果）
+        let cap = (self.grid_h.get() - 2.0 * PAD) / layout::FIT_MIN;
+        let fit_preview = |all: Vec<Rect>, cx: &mut Context<Self>| -> Vec<Rect> {
+            let page: Vec<Rect> = b.panels.iter().zip(&all).filter(|(p, _)| p.page == b.page).map(|(_, r)| *r).collect();
+            if b.scroll || cap < 1.0 || layout::depth(&page) as f32 <= cap {
+                return all;
+            }
+            let stats = state(cx).read(cx).data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
+            b.squeezed(all, b.page, cap as u16, gb_core::suggest::fit_floor(&stats))
+        };
         let rects = match (&self.live, &col) {
-            (Some(l), _) => b.preview(l.id, l.target),
+            (Some(l), _) => fit_preview(b.preview(l.id, l.target), cx),
             (None, Some((s, Some(Over::New(t))))) => {
                 let (all, at) = b.preview_new(slot::for_column(0, s).view, *t);
                 new_at = Some(at);
@@ -184,16 +225,22 @@ impl MainView {
         };
         // 見ているページのパネルだけ（置き場所はページごと）
         let shown: Vec<(&Panel, Rect)> = b.panels.iter().zip(rects).filter(|(p, _)| p.page == b.page).collect();
-        // 段の高さ: 1 画面に収めるなら、落ち着いた形（引いている途中の形ではない）の段の数を、升の見えている高さに合わせる。
-        // 引いている間は変えない（指の下で升の大きさが変わると、狙った所がずれる）
-        if live.is_none() && col.is_none() {
-            let settled: Vec<Rect> = b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == b.page).map(|(_, r)| r).collect();
-            let avail = self.grid_h.get() - 2.0 * PAD;
-            let fit = (!b.scroll).then(|| layout::fit_row(avail, layout::depth(&settled))).flatten();
-            self.fit_failed = !b.scroll && fit.is_none() && avail > 0.0;
-            self.row_px = fit.unwrap_or(ROW_PX);
-        }
+        // 段の高さは update_fit で決めた物
         let row_px = self.row_px;
+        // 足した・複製したばかりのパネルが見えていなければ、そこまで送る（1 度だけ）
+        let reveal = state(cx).read(cx).reveal;
+        if reveal != self.revealed
+            && let Some((_, r)) = shown.iter().find(|(p, _)| Some(p.id) == reveal)
+        {
+            self.revealed = reveal;
+            let (top, bottom) = (PAD + r.y as f32 * row_px, PAD + r.bottom() as f32 * row_px);
+            let view = self.grid_h.get();
+            let at = -f32::from(self.grid_scroll.offset().y);
+            if top < at || bottom > at + view {
+                let to = (bottom - view + PAD).max(0.0).min(top - PAD).max(0.0);
+                self.grid_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-to)));
+            }
+        }
         let rows = gb_core::layout::depth(&shown.iter().map(|(_, r)| *r).collect::<Vec<_>>())
             + if live.is_some() || col.is_some() { 12 } else { 0 };
         let place = |r: &Rect| {
@@ -210,7 +257,7 @@ impl MainView {
         let st = state(cx).read(cx);
         let stats = st.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
         let pans = st.pans.clone();
-        let seen = panel::Seen { stats: &stats, pans: &pans, stale };
+        let seen = panel::Seen { stats: &stats, pans: &pans, stale, rows: out.map(|o| o.rows) };
         let items = shown.into_iter().map(|(p, r)| {
             let r = &r;
             let w = (canvas_w * r.w as f32 / COLS as f32 - panel::GAP, r.h as f32 * row_px - panel::GAP);
@@ -279,13 +326,92 @@ impl MainView {
         .absolute()
         .size_full();
         // 縦に並ぶ（上にページの札）ので、高さは残りの分（h_full だと札の分だけはみ出し、1 画面に収まらない。v0.9.0 V3）
-        div().flex_1().min_h_0().w_full().relative().child(measure).child(
+        // 列を引いている間は、下の端に「新しいパネルとして下に足す」受け口を出す（ページが詰まっていて空いた所が無くても、
+        // 列から新しいパネルを作れる。2 回目の評価）
+        let band = col.is_some().then(|| {
             div()
-                .id("grid")
-                .size_full()
-                .overflow_y_scroll()
-                .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+                .id("new-band")
+                .flex_none()
+                .mx(u(PAD))
+                .mb(u(10.))
+                .h(u(44.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(u(6.))
+                .rounded(u(10.))
+                .border_2()
+                .border_dashed()
+                .border_color(alpha(pal::ACC, 0.6))
+                .bg(c(pal::PANE))
+                .text_size(u(fs::MD))
+                .text_color(c(pal::ACC))
+                .child(icon(Ico::Plus, 14.).text_color(c(pal::ACC)))
+                .child("ここへ落とすと、新しいパネルとして下に足す")
+                .when(self.on_band, |d| d.bg(c(pal::ACC_SOFT)).border_color(c(pal::ACC)))
+                .on_drag_move(cx.listener(|me, e: &DragMoveEvent<ColumnDrag>, _, cx| {
+                    let on = e.bounds.contains(&e.event.position);
+                    if me.on_band != on {
+                        me.on_band = on;
+                        if on && let Some(l) = me.col_live.as_mut() {
+                            l.over = None;
+                        }
+                        cx.notify();
+                    }
+                }))
+                .on_drop(cx.listener(|me, d: &ColumnDrag, _, cx| {
+                    me.col_live = None;
+                    let name = d.name.to_string();
+                    state(cx).update(cx, |s, cx| s.add_panel(Some(&name), cx));
+                    cx.notify();
+                }))
+        });
+        // 上下にまだ続きがあるときは、その端に淡い影を出す（送れることと、どちらに続くかが見える。描くたびに送りの位置を見る）
+        let handle = self.grid_scroll.clone();
+        let shade = canvas(
+            |_, _, _| {},
+            move |bounds: Bounds<gpui::Pixels>, _, window, _| {
+                let (at, max) = (-f32::from(handle.offset().y), f32::from(handle.max_offset().y));
+                let h = gpui::px(26.);
+                let ink = |a: f32| gpui::Hsla { a, ..c(pal::TXT) };
+                let fade =
+                    |a: f32, b: f32| gpui::linear_gradient(180., gpui::linear_color_stop(ink(a), 0.), gpui::linear_color_stop(ink(b), 1.));
+                if at < max - 1.0 {
+                    let r = Bounds::new(point(bounds.origin.x, bounds.bottom() - h), gpui::size(bounds.size.width, h));
+                    window.paint_quad(gpui::fill(r, fade(0.0, 0.10)));
+                }
+                if at > 1.0 {
+                    window.paint_quad(gpui::fill(Bounds::new(bounds.origin, gpui::size(bounds.size.width, h)), fade(0.08, 0.0)));
+                }
+            },
         )
+        .absolute()
+        .size_full();
+        // 受け口は升の下に場所を取って置く（升に重ねると、最後のパネルの下の端と引いている札が隠れる）
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(measure)
+                    .child(
+                        div()
+                            .id("grid")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.grid_scroll)
+                            .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+                    )
+                    .child(shade),
+            )
+            .children(band)
     }
 }
 
@@ -310,33 +436,41 @@ fn drop_slots(p: &Panel, s: &gb_core::profile::ColumnStat, hovered: bool) -> imp
     let view = p.view;
     let zones = slots.into_iter().enumerate().map(|(i, put)| {
         let name = s.name.clone();
+        // 受け口どうしの間に隙間を作らない（隙間で離すと何も起きない。2 回目の評価）。見た目の間は内側の余白で取る
         div()
             .id(("slot", i))
+            .group("slot")
             .flex_1()
             .min_h_0()
             .flex()
-            .flex_col()
-            .justify_center()
-            .px(u(14.))
-            .rounded(u(8.))
-            .border_1()
-            .border_color(alpha(pal::ACC, 0.35))
-            .bg(alpha(pal::ACC, 0.05))
-            .drag_over::<ColumnDrag>(|st, _, _, _| st.bg(alpha(pal::ACC, 0.18)).border_color(c(pal::ACC)))
+            .py(u(3.))
             // 落とした後は、升が描き直すときに引いている物を片付ける（引くのが終わっている）
             .on_drop(move |_: &ColumnDrag, _, cx| {
                 let name = name.clone();
                 state(cx).update(cx, |st, cx| st.put_column(id, put, &name, cx));
             })
-            .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(put.caption(view)))
             .child(
                 div()
-                    .text_size(u(fs::MD))
-                    .text_color(c(pal::ACC))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(slot::words(p, put, s)),
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .px(u(14.))
+                    .rounded(u(8.))
+                    .border_1()
+                    .border_color(alpha(pal::ACC, 0.35))
+                    .bg(alpha(pal::ACC, 0.05))
+                    .group_drag_over::<ColumnDrag>("slot", |st| st.bg(alpha(pal::ACC, 0.18)).border_color(c(pal::ACC)))
+                    .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(put.caption(view)))
+                    .child(
+                        div()
+                            .text_size(u(fs::MD))
+                            .text_color(c(pal::ACC))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(slot::words(p, put, s)),
+                    ),
             )
     });
     // どのパネルに入れるのかを見失わないよう、見出しを上に残す
@@ -348,7 +482,7 @@ fn drop_slots(p: &Panel, s: &gb_core::profile::ColumnStat, hovered: bool) -> imp
         .overflow_hidden()
         .text_ellipsis()
         .child(format!("「{}」へ", p.title()));
-    frame.flex().flex_col().gap(u(6.)).p(u(8.)).bg(c(pal::PANE)).border_2().border_color(c(pal::ACC)).child(head).children(zones)
+    frame.flex().flex_col().p(u(5.)).bg(c(pal::PANE)).border_2().border_color(c(pal::ACC)).child(head).children(zones)
 }
 
 /// 空のページの手がかり（何をすればパネルが並ぶか）。
@@ -367,9 +501,9 @@ fn empty_page(b: &Board) -> impl IntoElement + use<> {
         .border_color(c(pal::LINE))
         .child(div().text_size(u(fs::LG)).text_color(c(pal::TXT)).child(format!("「{}」にはまだパネルがありません", b.page_name(b.page))))
         .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(if others {
-            "左の列を押すか、上の「＋ パネルを足す」で足せます。ほかのページのパネルは、見出しをページの札へ引くと移せます"
+            "左の列を右へ引くか、列を 2 度押すか、上の「＋ パネルを足す」で足せます。ほかのページのパネルは、ページの札へ引くと移せます"
         } else {
-            "左の列を押すか、上の「＋ パネルを足す」で足せます"
+            "左の列を右へ引くか、列を 2 度押すか、上の「＋ パネルを足す」で足せます"
         }))
         .child(btn("empty-add", "＋ パネルを足す").on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx))))
 }

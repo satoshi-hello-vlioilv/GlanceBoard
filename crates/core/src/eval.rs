@@ -52,6 +52,8 @@ pub enum Out {
     },
     /// 散布図の点
     Points(query::Scatter),
+    /// 分布（区切りごとの行の数）
+    Hist(query::Hist),
     /// ガントチャートの棒
     Gantt(crate::gantt::Gantt),
     /// 複合グラフ（棒と線）
@@ -314,6 +316,10 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], cx: &Ctx) -> Out {
                 let y = p.measure.column.as_deref().ok_or("縦の列を選んでください（組む欄の「縦」）")?;
                 Out::Points(query::scatter(t, &rows, x, y, p.split.as_deref().map(|s| (s, SPLIT_TOP)), query::SCATTER_MAX)?)
             }
+            View::Hist => {
+                let x = p.x.as_deref().ok_or("数の列を選んでください（組む欄の「値の列」）")?;
+                Out::Hist(query::histogram(t, &rows, x)?)
+            }
             View::Gantt => {
                 let start = p.start.as_deref().ok_or("開始の日時の列を選んでください（組む欄の「開始」）")?;
                 let end = p.end.as_deref().ok_or("終了の日時の列を選んでください（組む欄の「終了」）")?;
@@ -389,7 +395,7 @@ pub fn own_columns(p: &Panel) -> Vec<&str> {
         View::Bar | View::Cross | View::Gantt | View::Combo => p.group.iter().chain(&p.split).map(String::as_str).collect(),
         View::Slicer => p.group.iter().map(String::as_str).collect(),
         View::Column | View::Line | View::Scatter => p.split.iter().map(String::as_str).collect(),
-        View::Kpi | View::Table => vec![],
+        View::Kpi | View::Table | View::Hist => vec![],
     };
     v.sort_unstable();
     v.dedup();
