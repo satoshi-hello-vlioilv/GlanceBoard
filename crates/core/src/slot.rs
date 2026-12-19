@@ -6,7 +6,7 @@
 //!   出す受け口は、パネルの形と列の性質から決める（入らない所は出さない。選ばせて失敗させない）。
 //! - 受け口の言葉は、落とした後の形を先に言う（「設備ごとに分ける」）。押す前に結果が分かる。
 
-use crate::board::{Panel, View};
+use crate::board::{LAYERS_MAX, Layer, Panel, View};
 use crate::profile::ColumnStat;
 use crate::query::{Agg, Measure};
 use crate::table::Kind;
@@ -31,6 +31,8 @@ pub enum Slot {
     Label,
     /// 明細の列を足す
     Columns,
+    /// 複合グラフに線を重ねる（推移・横棒へ落とすと、複合グラフになる）
+    Overlay,
 }
 
 impl Slot {
@@ -38,6 +40,9 @@ impl Slot {
     pub fn caption(self, view: View) -> &'static str {
         match (self, view) {
             (Slot::Group, View::Cross | View::Gantt) => "行",
+            (Slot::Group, View::Combo) => "横",
+            (Slot::Split, View::Combo) => "積み上げ",
+            (Slot::Value, View::Combo) => "棒",
             (Slot::Group, _) => "項目",
             (Slot::Split, View::Cross) => "列",
             (Slot::Split, _) => "色分け",
@@ -49,6 +54,7 @@ impl Slot {
             (Slot::End, _) => "終了",
             (Slot::Label, _) => "棒の字",
             (Slot::Columns, _) => "列",
+            (Slot::Overlay, _) => "重ねる線",
         }
     }
 }
@@ -81,6 +87,12 @@ fn measure_for(p: &Panel, s: &ColumnStat) -> Measure {
     } else {
         Agg::Sum
     };
+    Measure::of(agg, &s.name)
+}
+
+/// 線として重ねるときの数え方（線は率・平均を見せることが多い。はい/いいえは割合、数は平均、番号は種類の数）。
+fn line_measure(s: &ColumnStat) -> Measure {
+    let agg = if s.identifier || !(s.kind.is_numeric() || s.kind == Kind::Bool) { Agg::Distinct } else { Agg::Mean };
     Measure::of(agg, &s.name)
 }
 
@@ -132,6 +144,11 @@ pub fn slots(p: &Panel, s: &ColumnStat) -> Vec<Slot> {
         }
         View::Slicer => v.extend(group_ok.then_some(Slot::Group)),
         View::Table => v.extend((!p.columns.contains(&s.name)).then_some(Slot::Columns)),
+        View::Combo => {
+            v.extend(group_ok.then_some(Slot::Group));
+            v.extend(split_ok.then_some(Slot::Split));
+            v.extend(value_ok.then_some(Slot::Value));
+        }
         View::Gantt => {
             let time = s.kind == Kind::Time;
             v.extend((time && p.start.as_deref() != name).then_some(Slot::Start));
@@ -141,6 +158,12 @@ pub fn slots(p: &Panel, s: &ColumnStat) -> Vec<Slot> {
             v.extend((!time && p.label.as_deref() != name).then_some(Slot::Label));
         }
     }
+    // 推移・横棒・複合グラフへ数えられる列: 線として重ねる（複合グラフになる）
+    let overlay = countable(s)
+        && p.layers.len() < LAYERS_MAX
+        && !p.layers.iter().any(|l| l.measure == line_measure(s))
+        && (matches!(p.view, View::Column | View::Line | View::Combo) || (p.view == View::Bar && p.group.is_some()));
+    v.extend(overlay.then_some(Slot::Overlay));
     // 横棒へ 2 つめの項目: 色分けのほかに、行 × 列の表にもできる
     if p.view == View::Bar && split_ok && p.group.is_some() {
         let at = v.iter().position(|s| *s == Slot::Split).map_or(v.len(), |i| i + 1);
@@ -153,6 +176,9 @@ pub fn slots(p: &Panel, s: &ColumnStat) -> Vec<Slot> {
 pub fn words(p: &Panel, slot: Slot, s: &ColumnStat) -> String {
     let c = &s.name;
     match (slot, p.view) {
+        (Slot::Group, View::Combo) => format!("横を {c} にする"),
+        (Slot::Split, View::Combo) => format!("棒を {c} で積み上げる"),
+        (Slot::Value, View::Combo) => format!("棒を {} にする", measure_for(p, s).label()),
         (Slot::Group, View::Kpi) => format!("{c}ごとの横棒にする"),
         (Slot::Group, View::Cross) => format!("行を {c} にする"),
         (Slot::Group, View::Slicer) => format!("{c}で絞る札にする"),
@@ -169,6 +195,8 @@ pub fn words(p: &Panel, slot: Slot, s: &ColumnStat) -> String {
         (Slot::End, _) => format!("終了を {c} にする"),
         (Slot::Label, _) => format!("棒に {c} を書く"),
         (Slot::Columns, _) => format!("明細に {c} の列を足す"),
+        (Slot::Overlay, View::Combo) => format!("{} の線を重ねる", line_measure(s).label()),
+        (Slot::Overlay, _) => format!("{} の線を重ねる（複合グラフに）", line_measure(s).label()),
     }
 }
 
@@ -192,6 +220,19 @@ pub fn put(p: &mut Panel, slot: Slot, s: &ColumnStat, shown: &[String]) {
         Slot::Start => p.start = c,
         Slot::End => p.end = c,
         Slot::Label => p.label = c,
+        Slot::Overlay => {
+            if p.view != View::Combo {
+                if matches!(p.view, View::Column | View::Line) {
+                    p.group = None;
+                }
+                p.view = View::Combo;
+                let (w, h) = View::Combo.min_size();
+                p.at = p.at.map(|r| crate::layout::Rect { w: r.w.max(w), h: r.h.max(h), ..r });
+            }
+            if p.layers.len() < LAYERS_MAX {
+                p.layers.push(Layer::new(line_measure(s)));
+            }
+        }
         Slot::Columns => {
             if p.columns.is_empty() {
                 p.columns = shown.to_vec();
@@ -242,9 +283,9 @@ mod tests {
         // 同じ列は、項目にも色分けにも出さない
         assert_eq!(slots(&bar, &eq), vec![]);
         assert_eq!(slots(&bar, &alloy), vec![Slot::Group, Slot::Split, Slot::Across]);
-        assert_eq!(slots(&bar, &weight), vec![Slot::Value]);
+        assert_eq!(slots(&bar, &weight), vec![Slot::Value, Slot::Overlay]);
         assert_eq!(slots(&bar, &when), vec![]);
-        assert_eq!(slots(&bar, &lot), vec![Slot::Value]);
+        assert_eq!(slots(&bar, &lot), vec![Slot::Value, Slot::Overlay]);
         assert_eq!(words(&bar, Slot::Value, &weight), "重量kg の合計を数える");
         let mut sc = Panel::new(2, View::Scatter, Measure::of(Agg::Mean, "重量kg"));
         sc.x = Some("板厚mm".into());
@@ -302,5 +343,37 @@ mod tests {
         assert_eq!(slots(&g, &when), vec![Slot::End], "もう開始に入れた列は開始に出さない");
         assert_eq!(Slot::Group.caption(View::Gantt), "行");
         assert_eq!(words(&g, Slot::Group, &eq), "設備ごとの行に並べる");
+    }
+
+    /// 複合グラフ: 推移・横棒へ数えられる列を落とすと「線を重ねる」が出て、複合グラフになる。
+    /// 棒は数える値・積み上げは色分け・横は項目。線は 3 本まで、同じ線は 2 度出さない。
+    #[test]
+    fn a_measure_dropped_on_a_chart_becomes_an_overlaid_line() {
+        let ok = stat("良品", Kind::Bool, false, false);
+        let alloy = stat("合金", Kind::Text, true, false);
+        let thick = stat("板厚mm", Kind::Float, false, false);
+        let mut col = Panel::new(1, View::Column, Measure::count());
+        col.split = Some("合金".into());
+        assert_eq!(slots(&col, &ok), vec![Slot::Split, Slot::Value, Slot::Overlay]);
+        assert_eq!(words(&col, Slot::Overlay, &ok), format!("{} の線を重ねる（複合グラフに）", Measure::of(Agg::Mean, "良品").label()));
+        put(&mut col, Slot::Overlay, &ok, &[]);
+        assert_eq!((col.view, col.split.as_deref(), col.layers.len()), (View::Combo, Some("合金"), 1));
+        assert_eq!(col.layers[0].measure, Measure::of(Agg::Mean, "良品"));
+        assert!(!slots(&col, &ok).contains(&Slot::Overlay), "同じ線は 2 度出さない");
+        assert_eq!(slots(&col, &alloy), vec![], "積み上げに使っている列は、ほかの受け口に出さない");
+        let eq = stat("設備", Kind::Text, true, false);
+        assert_eq!(slots(&col, &eq), vec![Slot::Group, Slot::Split]);
+        assert_eq!(Slot::Split.caption(View::Combo), "積み上げ");
+        assert_eq!(words(&col, Slot::Group, &eq), "横を 設備 にする");
+        assert_eq!(words(&col, Slot::Split, &eq), "棒を 設備 で積み上げる");
+        put(&mut col, Slot::Overlay, &thick, &[]);
+        put(&mut col, Slot::Overlay, &stat("幅mm", Kind::Float, false, false), &[]);
+        assert_eq!(col.layers.len(), LAYERS_MAX);
+        assert!(!slots(&col, &stat("重量kg", Kind::Float, false, false)).contains(&Slot::Overlay), "線は 3 本まで");
+        // 横棒（項目）へ落とすと、項目を横にした複合グラフ
+        let mut bar = for_column(2, &stat("不良区分", Kind::Text, true, false));
+        put(&mut bar, Slot::Overlay, &thick, &[]);
+        assert_eq!((bar.view, bar.group.as_deref()), (View::Combo, Some("不良区分")));
+        assert_eq!(bar.title(), "不良区分ごとの件数と板厚mm の平均");
     }
 }

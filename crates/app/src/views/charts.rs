@@ -44,7 +44,7 @@ pub struct Points {
 }
 
 /// 目盛り（0〜上端・区切り）。
-fn ticks(values: &[f64], ratio: bool) -> (f64, Vec<f64>) {
+pub(super) fn ticks(values: &[f64], ratio: bool) -> (f64, Vec<f64>) {
     let max = values.iter().cloned().fold(0.0f64, f64::max);
     if ratio && max <= 1.0 {
         let top = if max <= 0.5 { (max * 10.0).ceil().max(1.0) / 10.0 } else { 1.0 };
@@ -56,10 +56,10 @@ fn ticks(values: &[f64], ratio: bool) -> (f64, Vec<f64>) {
     (top, (0..=n).map(|i| i as f64 * step).collect())
 }
 
-const AXIS_W: f32 = 48.0;
+pub(super) const AXIS_W: f32 = 48.0;
 
 /// 縦棒の積み上げの高さ（区切りごとの合計）。
-fn stacks(lines: &[Line], n: usize) -> Vec<f64> {
+pub(super) fn stacks(lines: &[Line], n: usize) -> Vec<f64> {
     (0..n).map(|i| lines.iter().map(|l| l.values[i].unwrap_or(0.0).max(0.0)).sum()).collect()
 }
 
@@ -125,17 +125,7 @@ pub fn trend(id: SharedString, p: Points, line: bool) -> AnyElement {
             .text_color(c(pal::FAINT))
             .child(value_text(Some(v), p.ratio))
     }));
-    // 目盛りの日付は多くて 6 つ。曜日は省く（棒に指を置くと、曜日つきの全部を出す）。右端に寄る物は右へそろえ、切らない
-    let every = n.div_ceil(6).max(1);
-    let x_axis = div().pl(u(AXIS_W)).h(u(18.)).child(div().relative().size_full().children((0..n).step_by(every).map(|i| {
-        let text = p.labels[i].split('(').next().unwrap_or_default().to_string();
-        let at = div().absolute().top_0().whitespace_nowrap().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(text);
-        if (i as f32 + 0.5) / n as f32 > 0.8 {
-            at.right(relative(1.0 - (i + 1) as f32 / n as f32))
-        } else {
-            at.left(relative(i as f32 / n as f32))
-        }
-    })));
+    let x_axis = x_axis(&p.labels, false);
     div()
         .flex()
         .flex_col()
@@ -145,7 +135,55 @@ pub fn trend(id: SharedString, p: Points, line: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn tick_frac(top: f64, ticks: &[f64]) -> Vec<f32> {
+/// 横の目盛りの字。every_one: 項目なら全部（幅で切る）、時なら多くて 6 つ。曜日は省く（指を乗せれば全部を出す）。
+/// 右端に寄る物は右へそろえ、切らない。
+pub(super) fn x_axis(labels: &[String], every_one: bool) -> gpui::Div {
+    let n = labels.len().max(1);
+    let row = div().pl(u(AXIS_W)).h(u(18.));
+    if every_one {
+        return row.flex().children(labels.iter().map(|l| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(u(1.))
+                .flex()
+                .justify_center()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(u(fs::XS))
+                .text_color(c(pal::FAINT))
+                .child(l.clone())
+        }));
+    }
+    let every = n.div_ceil(6).max(1);
+    row.child(div().relative().size_full().children((0..labels.len()).step_by(every).map(|i| {
+        let text = labels[i].split('(').next().unwrap_or_default().to_string();
+        let at = div().absolute().top_0().whitespace_nowrap().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(text);
+        if (i as f32 + 0.5) / n as f32 > 0.8 {
+            at.right(relative(1.0 - (i + 1) as f32 / n as f32))
+        } else {
+            at.left(relative(i as f32 / n as f32))
+        }
+    })))
+}
+
+/// 右の目盛り: 左と同じ高さに線が並ぶよう、左の区切りの数 n に合わせて切りの良い間隔を選ぶ（線を 2 組引かない）。
+/// 区切りの数が決まっているので、間隔は細かめの候補から選ぶ（上が空きすぎて線が低く潰れないように）。
+pub(super) fn aligned_ticks(max: f64, ratio: bool, n: usize) -> (f64, Vec<f64>) {
+    let n = n.max(1);
+    let need = (max.max(0.0) / n as f64).max(f64::MIN_POSITIVE);
+    let step = if ratio && max <= 1.0 {
+        [0.025, 0.05, 0.1, 0.2, 0.25, 0.5].into_iter().find(|s| *s >= need - 1e-12).unwrap_or(0.5)
+    } else {
+        let e = 10f64.powf(need.log10().floor());
+        [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0].into_iter().map(|m| m * e).find(|s| *s >= need - 1e-12).unwrap_or(10.0 * e)
+    };
+    let top = step * n as f64;
+    (top, (0..=n).map(|i| i as f64 * step).collect())
+}
+
+pub(super) fn tick_frac(top: f64, ticks: &[f64]) -> Vec<f32> {
     ticks.iter().map(|v| (v / top) as f32).collect()
 }
 
@@ -153,7 +191,7 @@ fn at(b: Bounds<Pixels>, fx: f32, fy: f32) -> gpui::Point<Pixels> {
     point(b.origin.x + b.size.width * fx, b.origin.y + b.size.height * (1.0 - fy))
 }
 
-fn grid_lines(b: Bounds<Pixels>, fracs: &[f32], window: &mut Window) {
+pub(super) fn grid_lines(b: Bounds<Pixels>, fracs: &[f32], window: &mut Window) {
     for &f in fracs {
         let y = at(b, 0.0, f).y;
         let col = if f == 0.0 { c(pal::LINE) } else { c(pal::LINE2) };
@@ -167,7 +205,7 @@ fn is_partial(i: usize, n: usize, partial: bool) -> bool {
 }
 
 /// 縦棒（積み上げ。下から線の順に重ねる。角は一番上だけ丸める）。途中の区切りは淡く・縁取り。
-fn paint_columns(b: Bounds<Pixels>, lines: &[(Vec<Option<f64>>, gpui::Hsla)], top: f64, partial: bool, window: &mut Window) {
+pub(super) fn paint_columns(b: Bounds<Pixels>, lines: &[(Vec<Option<f64>>, gpui::Hsla)], top: f64, partial: bool, window: &mut Window) {
     let n = lines.first().map_or(0, |l| l.0.len());
     let slot = f32::from(b.size.width) / n as f32;
     let w = (slot * 0.68).clamp(1.0, 48.0);
@@ -204,7 +242,15 @@ fn paint_columns(b: Bounds<Pixels>, lines: &[(Vec<Option<f64>>, gpui::Hsla)], to
 }
 
 /// 折れ線 1 本（値の無い区切りで切る）。fill: 下を淡く塗る（1 本だけのとき。何本も塗ると重なって読めない）。
-fn paint_line(b: Bounds<Pixels>, vals: &[Option<f64>], top: f64, partial: bool, ink: gpui::Hsla, fill: bool, window: &mut Window) {
+pub(super) fn paint_line(
+    b: Bounds<Pixels>,
+    vals: &[Option<f64>],
+    top: f64,
+    partial: bool,
+    ink: gpui::Hsla,
+    fill: bool,
+    window: &mut Window,
+) {
     let n = vals.len();
     let fx = |i: usize| (i as f32 + 0.5) / n as f32;
     let fy = |v: f64| (v / top) as f32;
@@ -323,5 +369,18 @@ mod tests {
         let (top, _) = ticks(&[0.02, 0.08], true);
         assert!((top - 0.1).abs() < 1e-9, "低い割合は上端も低く");
         assert_eq!(value_text(Some(0.9543), true), "95.4%");
+    }
+
+    /// 右の目盛りは、左と同じ数の区切りで、上端が値を覆う（線の高さを読み違えない）。
+    #[test]
+    fn right_ticks_line_up_with_the_left_ones() {
+        let (top, t) = aligned_ticks(1.0, true, 4);
+        assert_eq!((top, t.len()), (1.0, 5), "累積比率は 0〜100% を 25% ずつ");
+        let (top, t) = aligned_ticks(0.93, true, 5);
+        assert!((top - 1.0).abs() < 1e-9 && t.len() == 6);
+        let (top, t) = aligned_ticks(487.0, false, 4);
+        assert_eq!((top, t.len()), (600.0, 5), "487 を 4 区切りなら 150 ずつ（上の空きは 2 割ほど）");
+        let (top, _) = aligned_ticks(0.0, false, 4);
+        assert!(top > 0.0);
     }
 }
