@@ -366,6 +366,27 @@ impl MainView {
                     cx.notify();
                 }))
         });
+        // 上下にまだ続きがあるときは、その端に淡い影を出す（送れることと、どちらに続くかが見える。描くたびに送りの位置を見る）
+        let handle = self.grid_scroll.clone();
+        let shade = canvas(
+            |_, _, _| {},
+            move |bounds: Bounds<gpui::Pixels>, _, window, _| {
+                let (at, max) = (-f32::from(handle.offset().y), f32::from(handle.max_offset().y));
+                let h = gpui::px(26.);
+                let ink = |a: f32| gpui::Hsla { a, ..c(pal::TXT) };
+                let fade =
+                    |a: f32, b: f32| gpui::linear_gradient(180., gpui::linear_color_stop(ink(a), 0.), gpui::linear_color_stop(ink(b), 1.));
+                if at < max - 1.0 {
+                    let r = Bounds::new(point(bounds.origin.x, bounds.bottom() - h), gpui::size(bounds.size.width, h));
+                    window.paint_quad(gpui::fill(r, fade(0.0, 0.10)));
+                }
+                if at > 1.0 {
+                    window.paint_quad(gpui::fill(Bounds::new(bounds.origin, gpui::size(bounds.size.width, h)), fade(0.08, 0.0)));
+                }
+            },
+        )
+        .absolute()
+        .size_full();
         // 受け口は升の下に場所を取って置く（升に重ねると、最後のパネルの下の端と引いている札が隠れる）
         div()
             .flex_1()
@@ -374,14 +395,21 @@ impl MainView {
             .flex()
             .flex_col()
             .child(
-                div().flex_1().min_h_0().w_full().relative().child(measure).child(
-                    div()
-                        .id("grid")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.grid_scroll)
-                        .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(measure)
+                    .child(
+                        div()
+                            .id("grid")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.grid_scroll)
+                            .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+                    )
+                    .child(shade),
             )
             .children(band)
     }

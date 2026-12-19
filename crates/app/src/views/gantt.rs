@@ -107,6 +107,8 @@ pub fn visible(g: &Gantt, chosen: bool, track_w: f32, end: Option<i64>) -> Windo
     if !chosen || all.len() <= fit {
         return Window { span: g.span, cut: None };
     }
+    // 初め（最新の側）は、いちばん新しい時刻を含む区切りまで（その先の、まだ来ていない時間を空けて見せない）
+    let end = end.or_else(|| g.latest.map(|l| g.bucket.next(g.bucket.floor(l))));
     let end = end_index(&all, fit, end);
     let span = (all[end - fit].max(g.span.0), all.get(end).copied().unwrap_or(g.span.1));
     Window { span, cut: Some(Cut { ticks: Rc::new(all), end, fit }) }
@@ -142,7 +144,8 @@ fn bar_tip(bar: &Bar, lane: &str, split: Option<(&str, String)>) -> String {
 
 /// ガントチャート。width はパネルの外枠の幅（px）。
 /// pan は左右へ送った所（目盛りが入りきらないときだけ使う）。
-pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: f32, pan: Pan) -> AnyElement {
+/// body_h: 中身の高さ（px）。行が入りきらないとき、下に何行あるかを言うのに使う。
+pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: f32, body_h: f32, pan: Pan) -> AnyElement {
     if g.lanes.is_empty() {
         let why = if g.bad > 0 {
             format!("この期間には描ける棒がありません（終了が開始より前の行が {} 行）", g.bad)
@@ -171,15 +174,10 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
     // 軸の字（重ならない間隔ごと）
     let axis = div().relative().h(u(AXIS_H)).border_b_1().border_color(c(pal::LINE)).children(
         all_ticks.iter().enumerate().filter(|(i, t)| i % every == 0 && **t >= span.0).map(|(_, &t)| {
-            div()
-                .absolute()
-                .left(relative(frac(t)))
-                .top_0()
-                .pl(u(3.))
-                .text_size(u(fs::XS))
-                .text_color(c(pal::SUB))
-                .whitespace_nowrap()
-                .child(g.bucket.label_of(t))
+            let at = div().absolute().top_0().pl(u(3.)).text_size(u(fs::XS)).text_color(c(pal::SUB)).whitespace_nowrap();
+            // 右の端に近い字は、右へそろえて切らない
+            let f = frac(t);
+            if f > 1.0 - label_px(g.bucket) / track_w { at.right(u(0.)) } else { at.left(relative(f)) }.child(g.bucket.label_of(t))
         }),
     );
     // 目盛りの縦線（行の後ろ）と、最新の時刻の線
@@ -291,6 +289,17 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, width: 
     let header = div().flex().flex_none().gap(u(10.)).child(div().flex_none().w(u(label_w))).child(div().flex_1().min_w_0().child(axis));
 
     let mut note = vec![];
+    // 行が入りきらないなら、下に何行あるかを言う（中を縦に送ると見える。送れることが見えないと、無い物と思う）
+    let room = body_h - if g.keys.is_empty() { 0.0 } else { 26.0 } - if cut.is_some() { 58.0 } else { 0.0 } - AXIS_H - 22.0;
+    let mut used = 0.0;
+    let whole = g.lanes.iter().take_while(|l| {
+        used += row_h(l.levels);
+        used <= room
+    });
+    let hidden = g.lanes.len() - whole.count();
+    if hidden > 0 {
+        note.push(format!("↓ 下へ送ると、ほか {hidden} 行"));
+    }
     if g.rest_lanes > 0 {
         note.push(format!("棒の多い {} 行（ほか {} 行は省いた）", g.lanes.len(), g.rest_lanes));
     }

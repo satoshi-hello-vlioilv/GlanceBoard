@@ -52,6 +52,11 @@ impl History {
         true
     }
 
+    /// 少し前（まとめる間の 2 倍まで）に変更を積んだか。人の操作に続いて起きた事か、開いた・窓を変えただけで起きた事かを見分ける。
+    pub fn recent(&self, at: Instant) -> bool {
+        self.last.is_some_and(|l| at.saturating_duration_since(l) < MERGE_WITHIN * 2)
+    }
+
     /// 1 つ前へ戻す。戻した先のボードと、何を戻したかを返す。now は今のボード（やり直しのために取っておく）。
     pub fn undo(&mut self, now: &Board) -> Option<(Board, String)> {
         let s = self.back.pop()?;

@@ -448,10 +448,17 @@ impl AppState {
             return false;
         }
         let n = b.panels.iter().zip(&before.panels).filter(|(a, z)| a.at.map(|r| r.h) != z.at.map(|r| r.h)).count();
-        // 歴史に積む（直前に動かした・広げた事とまとまるので、戻すと詰める前の形に戻る）。黙って低くせず、知らせる
-        self.history.record(&before, &b, Instant::now());
+        // 人が動かした・広げた・足した直後なら、その変更とまとめて歴史に積み（戻すと詰める前の形）、低くしたと知らせる。
+        // 開いた・窓の大きさを変えただけなら黙って収める（頼んでいない変更を戻せる物として見せない）
+        let now = Instant::now();
+        let after_edit = self.history.recent(now);
+        if after_edit {
+            self.history.record(&before, &b, now);
+        }
         self.put_board(b, cx);
-        self.say(format!("1 画面に収まるよう、パネル {n} 枚を低くしました（「戻す」で元に戻ります）"), false, cx);
+        if after_edit {
+            self.say(format!("1 画面に収まるよう、パネル {n} 枚を低くしました（「戻す」で元に戻ります）"), false, cx);
+        }
         true
     }
 

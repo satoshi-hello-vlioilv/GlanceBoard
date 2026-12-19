@@ -197,9 +197,10 @@ pub fn content_rows(p: &Panel, stats: &[ColumnStat], row_px: f32) -> Option<u16>
     let n = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct)?;
     // 見出し 52px・上下の余白 32px・隙間 14px と、見せ方ごとの 1 行の高さと、行の外の物（見出しの行・計の行など）
     let (row, extra, lines) = match p.view {
-        View::Bar => (23.0, 0.0, n.min(p.top) + usize::from(n > p.top)),
-        View::Cross => (26.0, 66.0, n.min(p.top)),
-        View::Slicer => (25.0, 26.0, n.min(p.top)),
+        // 1 行は、詰めて全部を見せるときの高さ（横棒 17px・クロス集計 24px・スライサー 19px。panel::Rows）
+        View::Bar => (17.0, 0.0, n.min(p.top) + usize::from(n > p.top)),
+        View::Cross => (24.0, 66.0, n.min(p.top)),
+        View::Slicer => (19.0, 26.0, n.min(p.top)),
         _ => return None,
     };
     let px = 98.0 + extra + lines as f32 * row;

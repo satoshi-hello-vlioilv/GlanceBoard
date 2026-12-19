@@ -37,7 +37,7 @@ pub(super) fn unit(p: &Panel) -> &'static str {
 }
 
 /// パネルの控えの言葉（何で数えたか）。見えている物と合う言葉にする（数えた答えがあれば、それに合わせる）。
-fn subtitle(p: &Panel, b: &Board, out: Option<&Out>, yes_no: &dyn Fn(&str) -> bool) -> String {
+fn subtitle(p: &Panel, out: Option<&Out>, yes_no: &dyn Fn(&str) -> bool) -> String {
     // 見えている項目の数（「ほか」にまとめた物は数えない）・残した数・区切り・途中の時刻
     let (shown, rest, bucket, through) = match out {
         Some(Out::Series { series: s, .. }) => (s.keys.len(), s.rest.map_or(0, |r| r.0), s.bucket, s.through),
@@ -52,7 +52,8 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>, yes_no: &dyn Fn(&str) -> bo
     let by_item = matches!(p.view, View::Bar | View::Cross) || (p.view == View::Combo && bucket.is_none() && p.group.is_some());
     let mut parts = vec![];
     match p.view {
-        View::Kpi => parts.push(b.period.label()),
+        // 数字のパネルは期間を言わない（上の帯の期間と同じ事をくり返すだけ。比べの言葉が「前の 30 日」と言う）
+        View::Kpi => {}
         _ if by_item => parts.push(match (counted, rest) {
             (false, _) => format!("多い順 {} 件", p.top),
             (true, 0) => format!("多い順 · 全 {shown} 種類"),
@@ -187,12 +188,12 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .child(subtitle(p, b, out, &yes_no)),
+                            .child(subtitle(p, out, &yes_no)),
                     )
                 }),
         )
         .tooltip(tip(if short {
-            format!("{}\n引いて動かす（矢印キーでも動かせます）", subtitle(p, b, out, &yes_no))
+            format!("{}\n引いて動かす（矢印キーでも動かせます）", subtitle(p, out, &yes_no))
         } else {
             "引いて動かす（矢印キーでも動かせます）".to_string()
         }));
@@ -254,7 +255,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         },
         Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b, body_h),
         Some(Out::Combo(x)) => super::combo::combo(p, x, order, b, body_h),
-        Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, pans.get(&id).copied().unwrap_or_default()),
+        Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, body_h, pans.get(&id).copied().unwrap_or_default()),
         Some(Out::Rows(r)) => table(id, r, body_h).into_any_element(),
     };
     // パネルのどこを引いても動かせる（見出しだけだと、中身を引いても何も起きず、動かせると気づけない。3 回目の評価）。
@@ -807,7 +808,7 @@ mod tests {
 
     fn sub_of(b: &Board, o: &gb_core::eval::BoardOut, pick: impl Fn(&Panel) -> bool) -> String {
         let p = b.panels.iter().find(|p| pick(p)).unwrap();
-        subtitle(p, b, o.panels.iter().find(|(id, _)| *id == p.id).map(|(_, o)| o), &|_| false)
+        subtitle(p, o.panels.iter().find(|(id, _)| *id == p.id).map(|(_, o)| o), &|_| false)
     }
 
     /// 控えの言葉は、見えている物と合う（8 種類しかないのに「10 件」と書かない）。

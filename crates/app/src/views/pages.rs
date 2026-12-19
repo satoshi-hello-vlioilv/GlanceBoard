@@ -64,12 +64,14 @@ impl MainView {
                 })
                 .when(on, |d| {
                     d.child(
-                        btn_quiet(("page-menu", i as usize), "▾").min_w(u(20.)).h(u(20.)).tooltip(tip("名前・並べ替え・削除")).on_click(
-                            cx.listener(move |me, e: &ClickEvent, _, cx| {
+                        btn_quiet(("page-menu", i as usize), "▾")
+                            .min_w(u(20.))
+                            .h(u(20.))
+                            .when(self.page_menu.is_none(), |d| d.tooltip(tip("名前・並べ替え・削除")))
+                            .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 me.open_page_menu(i, Some(e.position()), cx)
-                            }),
-                        ),
+                            })),
                     )
                 })
                 .on_click(cx.listener(move |me, e: &ClickEvent, _, cx| {
