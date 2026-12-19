@@ -7,7 +7,7 @@ use super::grid::ColumnDrag;
 use crate::state::{Data, state};
 use crate::theme::{alpha, c, fs, pal, u};
 use crate::widgets::{Tone, btn, chip, heading, kind_mark, seg, seg_btn, tip};
-use gb_core::board::{Board, Panel, View};
+use gb_core::board::{Accum, Board, LAYERS_MAX, Layer, Panel, Side, View};
 use gb_core::layout::{self, COLS, Rect};
 use gb_core::profile::ColumnStat;
 use gb_core::query::{Agg, Measure};
@@ -138,6 +138,209 @@ pub fn gantt_defaults(p: &mut Panel, d: &Data, time_column: Option<&str>) {
     p.top = p.top.max(10);
 }
 
+/// 複合グラフへ替えるときの、横と最初の線。使える列から選んでおく（空のパネルを見せない）。
+/// 横: 推移（ボードの日時の列）から替えるなら時のまま、横棒から替えるならその項目。日時の列が無ければ最初の項目。
+/// 線: 横が項目なら件数の累積比率（パレート図）、時なら はい/いいえの割合、無ければ最初の数の列の平均。
+pub fn combo_defaults(p: &mut Panel, d: &Data, time_column: Option<&str>) {
+    let cats: Vec<&ColumnStat> = category_columns(d).into_iter().map(|(_, s)| s).filter(|s| s.categorical).collect();
+    if matches!(p.view, View::Column | View::Line) || (p.view != View::Bar && time_column.is_some()) {
+        p.group = None;
+    }
+    if p.group.is_none() && time_column.is_none() {
+        p.group = cats.first().map(|s| s.name.clone());
+    }
+    p.split = p.split.clone().filter(|s| Some(s) != p.group.as_ref() && cats.iter().any(|c| &c.name == s));
+    if p.layers.is_empty() {
+        p.layers.extend(next_line(p, d));
+    }
+}
+
+/// 次に足す線（まだ無い物から）: 横が項目なら棒の累積比率、ほかは はい/いいえの割合 → 数の列の平均 → 件数。
+fn next_line(p: &Panel, d: &Data) -> Option<Layer> {
+    let mut v = vec![];
+    if p.group.is_some() && p.measure.agg.additive() {
+        v.push(Layer { accum: Accum::Share, ..Layer::new(p.measure.clone()) });
+    }
+    v.extend(d.stats.iter().filter(|s| s.kind == Kind::Bool).map(|s| Layer::new(Measure::of(Agg::Mean, &s.name))));
+    v.extend(number_columns(d).into_iter().filter(|(_, s)| !s.identifier).map(|(_, s)| Layer::new(Measure::of(Agg::Mean, &s.name))));
+    v.push(Layer::new(Measure::count()));
+    v.into_iter().find(|l| !p.layers.iter().any(|h| h.measure == l.measure && h.accum == l.accum))
+}
+
+/// 線 1 本の組み方: 数え方・列 → 積み方 → 目盛り（左右）。
+fn layer_card(d: &Data, j: usize, l: &Layer, id: u64) -> Div {
+    let st = move |cx: &mut gpui::App, f: Box<dyn FnOnce(&mut Layer)>| {
+        state(cx).update(cx, |s, cx| {
+            s.update_panel(
+                id,
+                cx,
+                Box::new(move |p: &mut Panel| {
+                    if let Some(l) = p.layers.get_mut(j) {
+                        f(l)
+                    }
+                }),
+            )
+        })
+    };
+    let ink = super::combo::LINE_INKS[j % super::combo::LINE_INKS.len()];
+    let key = |k: &'static str| (k, j);
+    let aggs = seg().flex_wrap().children(Agg::ALL.into_iter().enumerate().map(|(i, a)| {
+        let fit = if a.needs_column() { first_fit(d, a) } else { None };
+        let usable = !a.needs_column() || fit.is_some();
+        let b = seg_btn(("lagg", j * 10 + i), a.label(), l.measure.agg == a);
+        if !usable {
+            return b.opacity(0.45).tooltip(tip("この数え方に使える列がありません"));
+        }
+        b.on_click(move |_, _, cx| {
+            let fit = fit.clone();
+            st(
+                cx,
+                Box::new(move |l: &mut Layer| {
+                    let keep = l.measure.column.clone().filter(|_| a.needs_column());
+                    l.measure = Measure { agg: a, column: keep.or(fit) };
+                    if !a.additive() {
+                        l.accum = Accum::None;
+                    }
+                }),
+            )
+        })
+    }));
+    let cols = l.measure.agg.needs_column().then(|| {
+        wrap().children(d.stats.iter().enumerate().filter(|(_, s)| l.measure.agg.fits(s.kind)).map(|(i, s)| {
+            let on = l.measure.column.as_deref() == Some(s.name.as_str());
+            let name = s.name.clone();
+            column_chip(("lcol", j * 1000 + i), &s.name, s.kind, on, None).on_click(move |_, _, cx| {
+                let name = name.clone();
+                st(cx, Box::new(move |l: &mut Layer| l.measure.column = Some(name)))
+            })
+        }))
+    });
+    let additive = l.measure.agg.additive();
+    let accums = seg().children(Accum::ALL.into_iter().enumerate().map(|(i, a)| {
+        let b = seg_btn(("lacc", j * 10 + i), a.label(), l.accum == a);
+        match a {
+            _ if a != Accum::None && !additive => b.opacity(0.45).tooltip(tip("件数・合計の線で使えます（平均などは足し上げられません）")),
+            Accum::Share => b
+                .tooltip(tip("左から足し上げた値の、全体に対する割合（右の目盛り 0〜100%）。項目の多い順と組むとパレート図"))
+                .on_click(move |_, _, cx| st(cx, Box::new(move |l: &mut Layer| l.accum = a))),
+            Accum::Running => b
+                .tooltip(tip("左から足し上げた値（推移なら、その時点までの合計）"))
+                .on_click(move |_, _, cx| st(cx, Box::new(move |l: &mut Layer| l.accum = a))),
+            Accum::None => b.on_click(move |_, _, cx| st(cx, Box::new(move |l: &mut Layer| l.accum = a))),
+        }
+    }));
+    let sides =
+        seg().children([(Side::Auto, "自動"), (Side::Left, "左"), (Side::Right, "右")].into_iter().enumerate().map(|(i, (sd, word))| {
+            seg_btn(("lside", j * 10 + i), word, l.side == sd)
+                .when(sd == Side::Auto, |b| b.tooltip(tip("棒と同じ単位で、桁も近ければ左。割合や単位の違う線は右")))
+                .on_click(move |_, _, cx| st(cx, Box::new(move |l: &mut Layer| l.side = sd)))
+        }));
+    let remove = btn(key("ldrop"), "×").tooltip(tip("この線を外す")).on_click(move |_, _, cx| {
+        state(cx).update(cx, |s, cx| {
+            s.update_panel(
+                id,
+                cx,
+                Box::new(move |p: &mut Panel| {
+                    if j < p.layers.len() {
+                        p.layers.remove(j);
+                    }
+                }),
+            )
+        })
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(u(6.))
+        .p(u(10.))
+        .rounded(u(8.))
+        .border_1()
+        .border_color(c(pal::LINE))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(u(8.))
+                .child(div().w(u(18.)).h(u(3.)).rounded(u(2.)).bg(c(ink)))
+                .child(div().flex_1().text_size(u(fs::MD)).font_weight(FontWeight::SEMIBOLD).child(l.label()))
+                .child(remove),
+        )
+        .child(aggs)
+        .children(cols)
+        .child(div().flex().items_center().gap(u(8.)).child(heading("積み方")).child(accums))
+        .child(div().flex().items_center().gap(u(8.)).child(heading("目盛り")).child(sides))
+}
+
+/// 複合グラフの組み方: 横 → 棒の積み上げ → 重ねる線（決める順。棒の数え方は上の「棒で数える物」）。
+fn combo_section(p: &Panel, d: &Data, b: &Board, id: u64) -> Div {
+    let st = move |cx: &mut gpui::App, f: Box<dyn FnOnce(&mut Panel)>| state(cx).update(cx, |s, cx| s.update_panel(id, cx, f));
+    let note = |t: &str| div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(t.to_string());
+    let time = b.time_column.clone();
+    let by_time = p.group.is_none();
+    let first_cat = category_columns(d).into_iter().find(|(_, s)| s.categorical).map(|(_, s)| s.name.clone());
+    let kind = seg()
+        .child(
+            seg_btn("cx-time", format!("時の推移（{}）", time.clone().unwrap_or_else(|| "日時の列が無い".into())), by_time)
+                .when(time.is_none(), |d| d.opacity(0.45))
+                .when(time.is_some(), |d| d.on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.group = None)))),
+        )
+        .child(seg_btn("cx-item", "項目で並べる", !by_time).on_click(move |_, _, cx| {
+            let first = first_cat.clone();
+            st(
+                cx,
+                Box::new(move |p: &mut Panel| {
+                    if p.group.is_none() {
+                        p.group = first.filter(|f| Some(f) != p.split.as_ref());
+                    }
+                }),
+            )
+        }));
+    let mut sec = section("横（何で並べるか）").child(kind);
+    if by_time {
+        let mut s = seg().flex_wrap().child(
+            seg_btn("cbucket-auto", "自動", p.bucket.is_none()).on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))),
+        );
+        for (i, k) in Bucket::ALL.into_iter().enumerate() {
+            let label = k.label().trim_end_matches("ごと").to_string();
+            s = s.child(
+                seg_btn(("cbucket", i), label, p.bucket == Some(k))
+                    .on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.bucket = Some(k)))),
+            );
+        }
+        sec = sec.child(s);
+    } else {
+        let tops = seg().children([5usize, 10, 15, 20].into_iter().map(|n| {
+            seg_btn(("ctop", n), format!("{n} 本"), p.top == n).on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.top = n)))
+        }));
+        sec = sec
+            .child(pick_column("cx", category_columns(d), p.group.as_deref(), p.split.as_deref(), None, p.top, |p, v| p.group = v, id))
+            .child(div().flex().items_center().gap(u(8.)).child(heading("本数")).child(tops))
+            .child(note("棒の合計の多い順に並べ、残りは「ほか」にまとめます"));
+    }
+    sec = sec.child(div().pt(u(10.)).child(heading("棒の積み上げ（値ごとに色で分けて積む）"))).child(pick_column(
+        "cstack",
+        category_columns(d),
+        p.split.as_deref(),
+        p.group.as_deref(),
+        Some("なし（1 色）"),
+        gb_core::eval::SPLIT_TOP,
+        |p, v| p.split = v,
+        id,
+    ));
+    let cards = p.layers.iter().enumerate().map(|(j, l)| layer_card(d, j, l, id));
+    let next = next_line(p, d).filter(|_| p.layers.len() < LAYERS_MAX);
+    let add = btn("cadd", "＋ 線を足す").when(next.is_none(), |bt| bt.opacity(0.45)).when_some(next, |bt, line| {
+        bt.on_click(move |_, _, cx| {
+            let line = line.clone();
+            st(cx, Box::new(move |p: &mut Panel| p.layers.push(line)))
+        })
+    });
+    sec.child(div().pt(u(10.)).child(heading(format!("重ねる線（{LAYERS_MAX} 本まで）"))))
+        .children(cards)
+        .child(div().flex().child(add))
+        .child(note("左の列を、このパネルへ引いても線を足せます。単位の違う線は右の目盛りで読みます"))
+}
+
 /// 散布図に使える数の列（番号らしい列は後ろ）。
 fn number_columns(d: &Data) -> Vec<(usize, &ColumnStat)> {
     let mut v: Vec<_> = d.stats.iter().enumerate().filter(|(_, s)| s.kind.is_numeric()).collect();
@@ -236,8 +439,10 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             let nums: Vec<String> = number_columns(d).into_iter().map(|(_, s)| s.name.clone()).collect();
             let mut gantt = p.clone();
             gantt_defaults(&mut gantt, d, b.time_column.as_deref());
+            let mut combo = p.clone();
+            combo_defaults(&mut combo, d, b.time_column.as_deref());
             tile.cursor_pointer().hover(|s| s.border_color(c(pal::ACC))).on_click(move |_, _, cx| {
-                let (cats, nums, gantt) = (cats.clone(), nums.clone(), gantt.clone());
+                let (cats, nums, gantt, combo) = (cats.clone(), nums.clone(), gantt.clone(), combo.clone());
                 st(
                     cx,
                     Box::new(move |p: &mut Panel| {
@@ -265,6 +470,9 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                             if v == View::Gantt {
                                 (p.start, p.end, p.group, p.label, p.split, p.top) =
                                     (gantt.start, gantt.end, gantt.group, gantt.label, gantt.split, gantt.top);
+                            }
+                            if v == View::Combo {
+                                (p.group, p.split, p.layers) = (combo.group, combo.split, combo.layers);
                             }
                             p.view = v;
                             p.size = v.default_size();
@@ -298,7 +506,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             )
         })
     }));
-    let mut what = section("何を数えるか").child(aggs);
+    let mut what = section(if p.view == View::Combo { "棒で数える物（左の目盛り）" } else { "何を数えるか" }).child(aggs);
     // 散布図は行ごとの値、スライサーは件数なので、数え方は選ばせない
     let counts = !matches!(p.view, View::Scatter | View::Slicer | View::Gantt);
     if p.measure.agg.needs_column() {
@@ -424,6 +632,9 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         split = Some(section("絞る項目").child(cols).child(
             div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child("値を押すと、ボード全体がその値で絞られます（いくつでも選べます）"),
         ));
+    }
+    if p.view == View::Combo {
+        split = Some(combo_section(p, d, b, id));
     }
     if p.view == View::Gantt {
         split = Some(gantt_section(p, d, id));

@@ -4,6 +4,7 @@
 //! よく使う操作は見える所に置き、キーでも同じ事ができる（Ctrl+O 開く・F5 読み直す・Ctrl+N パネルを足す・Esc 閉じる）。
 
 pub mod charts;
+pub mod combo;
 mod cross;
 pub mod editor;
 mod gantt;

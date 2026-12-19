@@ -1,6 +1,6 @@
 //! ボードの答え（パネルごとに、見せる数と字）。画面は裏の糸でこれを呼び、答えだけを描く。
 
-use crate::board::{Board, Panel, View};
+use crate::board::{Accum, Board, Layer, Panel, Side, View};
 use crate::query::{self, Axis, Cond, Cross, Filter, Key, Measure, Series};
 use crate::table::{Data, Kind, Table};
 use crate::time::Bucket;
@@ -54,9 +54,85 @@ pub enum Out {
     Points(query::Scatter),
     /// ガントチャートの棒
     Gantt(crate::gantt::Gantt),
+    /// 複合グラフ（棒と線）
+    Combo(Combo),
     Rows(Rows),
     /// 描けない訳（列が無い・数え方が合わない など。直し方が分かる字で）
     Problem(String),
+}
+
+/// 複合グラフの答え。棒も線も、同じ横の並び（keys）にそろえてある。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Combo {
+    /// 横の並び（時の区切り、または項目。項目なら棒の合計の多い順で、最後が「ほか」のこともある）
+    pub keys: Vec<Key>,
+    pub bucket: Option<Bucket>,
+    /// 最後の区切りが途中まで（Series::through と同じ）
+    pub through: Option<i64>,
+    /// 横に並べきれなかった項目の数
+    pub rest: usize,
+    /// 棒の色分けの値（色分けが無ければ空）
+    pub parts: Vec<Key>,
+    /// 棒の値（色分けの値ごと。無ければ 1 つ）。積み上げる
+    pub bars: Vec<Vec<Option<f64>>>,
+    pub bar_ratio: bool,
+    pub lines: Vec<ComboLine>,
+}
+
+/// 複合グラフの線 1 本。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComboLine {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+    pub ratio: bool,
+    /// 右の目盛りで読む
+    pub right: bool,
+}
+
+/// 数え方の単位の仲間（件数どうし・同じ列どうしは同じ単位）。
+fn unit_of(m: &Measure) -> Option<&str> {
+    match m.agg {
+        query::Agg::Count | query::Agg::Distinct => Some("件"),
+        _ => m.column.as_deref(),
+    }
+}
+
+/// 線の値を積む（累計・累積比率）。足せない数え方では積めない。
+fn accumulate(values: Vec<Option<f64>>, l: &Layer) -> Result<Vec<Option<f64>>, String> {
+    if l.accum == Accum::None {
+        return Ok(values);
+    }
+    if !l.measure.agg.additive() {
+        return Err(format!("{}は件数・合計の線で使えます（{}は足し上げられません）", l.accum.label(), l.measure.agg.label()));
+    }
+    let mut run = 0.0;
+    let running: Vec<f64> = values
+        .iter()
+        .map(|v| {
+            run += v.unwrap_or(0.0);
+            run
+        })
+        .collect();
+    Ok(match l.accum {
+        Accum::Share if run != 0.0 => running.into_iter().map(|x| Some(x / run)).collect(),
+        Accum::Share => vec![None; running.len()],
+        _ => running.into_iter().map(Some).collect(),
+    })
+}
+
+/// 線を左右どちらの目盛りで読むか。自動なら、棒と同じ単位で、桁も近い（5 倍の内）なら左、ほかは右。
+fn right_side(l: &Layer, line: &[Option<f64>], ratio: bool, bar: &Measure, bar_ratio: bool, bar_top: f64) -> bool {
+    match l.side {
+        Side::Left => false,
+        Side::Right => true,
+        Side::Auto => {
+            if l.accum == Accum::Share || ratio != bar_ratio || unit_of(&l.measure) != unit_of(bar) {
+                return true;
+            }
+            let top = line.iter().flatten().fold(0.0f64, |a, &x| a.max(x.abs()));
+            !(bar_top <= 0.0 || top <= 0.0 || (top <= bar_top * 5.0 && top * 5.0 >= bar_top))
+        }
+    }
 }
 
 /// ボード全体の答え。
@@ -192,6 +268,46 @@ fn panel_out(t: &Table, b: &Board, p: &Panel, base: &[u32], cx: &Ctx) -> Out {
                 s.through = through(&s, cx.latest);
                 Out::Series { series: s, ratio }
             }
+            View::Combo => {
+                let x = match p.group.as_deref() {
+                    Some(g) => Axis::of(t, g, p.top, p.bucket)?,
+                    None => {
+                        let tc = time.ok_or("横の列を選んでください（組む欄の「横」。日時の列が無い表では項目の列）")?;
+                        let span = range.filter(|_| p.measure.agg.additive()).map(|(a, z)| (a, cx.latest.map_or(z, |l| z.min(l + 1))));
+                        Axis::Time { column: tc, bucket: p.bucket, span }
+                    }
+                };
+                let col = p.split.as_deref().map_or(Axis::One, |s| Axis::Cat { column: s, top: SPLIT_TOP });
+                let cross = query::crosstab(t, &rows, x, col, &p.measure)?;
+                // 線は棒と同じ区切り・同じ並びで数える
+                let x = match x {
+                    Axis::Time { column, span, .. } => Axis::Time { column, bucket: cross.bucket, span },
+                    other => other,
+                };
+                let bars: Vec<Vec<Option<f64>>> = (0..cross.cols.len()).map(|j| cross.col(j).collect()).collect();
+                let bar_top =
+                    (0..cross.rows.len()).map(|i| bars.iter().map(|b| b[i].unwrap_or(0.0).max(0.0)).sum::<f64>()).fold(0.0f64, f64::max);
+                let lines = p
+                    .layers
+                    .iter()
+                    .map(|l| {
+                        let values = accumulate(query::along(t, &rows, x, &cross.rows, &l.measure)?, l)?;
+                        let pct = l.accum == Accum::Share || is_ratio(t, &l.measure);
+                        let right = right_side(l, &values, pct, &p.measure, ratio, bar_top);
+                        Ok(ComboLine { name: l.label(), values, ratio: pct, right })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Out::Combo(Combo {
+                    through: through_of(cross.bucket, cross.rows.last(), cx.latest),
+                    keys: cross.rows,
+                    bucket: cross.bucket,
+                    rest: cross.rest_rows,
+                    parts: if p.split.is_some() { cross.cols } else { vec![] },
+                    bars,
+                    bar_ratio: ratio,
+                    lines,
+                })
+            }
             View::Scatter => {
                 let x = p.x.as_deref().ok_or("横の列を選んでください（組む欄の「横」）")?;
                 let y = p.measure.column.as_deref().ok_or("縦の列を選んでください（組む欄の「縦」）")?;
@@ -269,7 +385,7 @@ fn pad(s: Series, b: Bucket, from: i64, to: i64) -> Series {
 /// パネルが項目として描く列（ボード全体の絞り込みのうち、これらの列の物はそのパネルでは外す）。
 pub fn own_columns(p: &Panel) -> Vec<&str> {
     let mut v: Vec<&str> = match p.view {
-        View::Bar | View::Cross | View::Gantt => p.group.iter().chain(&p.split).map(String::as_str).collect(),
+        View::Bar | View::Cross | View::Gantt | View::Combo => p.group.iter().chain(&p.split).map(String::as_str).collect(),
         View::Slicer => p.group.iter().map(String::as_str).collect(),
         View::Column | View::Line | View::Scatter => p.split.iter().map(String::as_str).collect(),
         View::Kpi | View::Table => vec![],
@@ -662,5 +778,48 @@ mod tests {
         let o = eval(&t, &b);
         assert_eq!(o.panels.len(), all - 1);
         assert!(o.panels.iter().all(|(id, _)| *id != moved));
+    }
+
+    /// 複合グラフ: 棒（色分けで積み上げ）と線は同じ横の並び。単位の違う線は右の目盛り、累積比率は 0〜100%。
+    #[test]
+    fn a_combo_lines_up_bars_and_lines_on_one_axis() {
+        use crate::board::{Accum, Layer, Side};
+        let t = crate::sample::table(3000, parse("2026-12-18 12:00").unwrap());
+        let mut b = board(&t);
+        // 推移: 件数を合金で積み上げ、良品の割合（右）と件数の線（左）を重ねる
+        let mut c = Panel::new(b.next_panel_id(), View::Combo, Measure::count());
+        c.split = Some("合金".into());
+        c.layers = vec![Layer::new(Measure::of(Agg::Mean, "良品")), Layer::new(Measure::count())];
+        b.panels.push(c.clone());
+        // パレート図: 不良区分ごとの件数の棒と、件数の累積比率の線
+        let mut pareto = Panel::new(b.next_panel_id(), View::Combo, Measure::count());
+        pareto.group = Some("不良区分".into());
+        pareto.layers = vec![Layer { accum: Accum::Share, ..Layer::new(Measure::count()) }];
+        b.panels.push(pareto.clone());
+        // 平均は累計にできない（直し方を言う）
+        let mut bad = Panel::new(b.next_panel_id(), View::Combo, Measure::count());
+        bad.layers = vec![Layer { accum: Accum::Running, side: Side::Left, ..Layer::new(Measure::of(Agg::Mean, "重量kg")) }];
+        b.panels.push(bad.clone());
+        let o = eval(&t, &b);
+        let out = |id: u64| &o.panels.iter().find(|(i, _)| *i == id).unwrap().1;
+        let Out::Combo(x) = out(c.id) else { panic!("{:?}", out(c.id)) };
+        assert!(x.bucket.is_some() && x.parts.len() >= 2, "日時で区切り、合金で積み上げる");
+        assert!(x.bars.iter().all(|v| v.len() == x.keys.len()) && x.lines.iter().all(|l| l.values.len() == x.keys.len()));
+        assert!(x.lines[0].ratio && x.lines[0].right, "割合は右の目盛り");
+        assert!(!x.lines[1].right, "棒と同じ件数は左");
+        // 件数の線は、積み上げた棒の高さと同じ
+        for i in 0..x.keys.len() {
+            let stack: f64 = x.bars.iter().map(|v| v[i].unwrap_or(0.0)).sum();
+            assert_eq!(Some(stack), x.lines[1].values[i]);
+        }
+        let Out::Combo(p) = out(pareto.id) else { panic!("{:?}", out(pareto.id)) };
+        assert_eq!(p.bucket, None);
+        let bars: Vec<f64> = p.bars[0].iter().map(|v| v.unwrap()).collect();
+        assert!(bars.windows(2).all(|w| w[0] >= w[1]), "多い順");
+        let share: Vec<f64> = p.lines[0].values.iter().map(|v| v.unwrap()).collect();
+        assert!(share.windows(2).all(|w| w[0] <= w[1]) && (share.last().unwrap() - 1.0).abs() < 1e-9, "累積比率は 100% で終わる");
+        assert!(p.lines[0].right && p.lines[0].ratio);
+        let Out::Problem(why) = out(bad.id) else { panic!() };
+        assert!(why.contains("累計は件数・合計の線で使えます"), "{why}");
     }
 }

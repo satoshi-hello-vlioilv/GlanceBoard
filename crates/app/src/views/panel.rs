@@ -44,18 +44,21 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
         Some(Out::Cross { cross: x, .. }) => {
             (x.rows.iter().filter(|k| !matches!(k, gb_core::query::Key::Rest(_))).count(), x.rest_rows, x.bucket, x.through)
         }
+        Some(Out::Combo(x)) => (x.keys.iter().filter(|k| !matches!(k, gb_core::query::Key::Rest(_))).count(), x.rest, x.bucket, x.through),
         _ => (0, 0, None, None),
     };
-    let counted = matches!(out, Some(Out::Series { .. } | Out::Cross { .. }));
+    let counted = matches!(out, Some(Out::Series { .. } | Out::Cross { .. } | Out::Combo(_)));
+    // 項目で並べるか（複合グラフは横が項目のとき）
+    let by_item = matches!(p.view, View::Bar | View::Cross) || (p.view == View::Combo && bucket.is_none() && p.group.is_some());
     let mut parts = vec![];
     match p.view {
         View::Kpi => parts.push(b.period.label()),
-        View::Bar | View::Cross => parts.push(match (counted, rest) {
+        _ if by_item => parts.push(match (counted, rest) {
             (false, _) => format!("多い順 {} 件", p.top),
             (true, 0) => format!("多い順 · 全 {shown} 種類"),
             (true, n) => format!("多い順 · 上位 {shown} / 全 {} 種類", shown + n),
         }),
-        View::Column | View::Line => {
+        View::Column | View::Line | View::Combo | View::Bar | View::Cross => {
             let bucket = bucket.or(p.bucket);
             parts.push(match (bucket, p.bucket) {
                 (Some(k), Some(_)) => k.label().to_string(),
@@ -85,8 +88,17 @@ fn subtitle(p: &Panel, b: &Board, out: Option<&Out>) -> String {
             _ => "押して絞る".into(),
         }),
     }
-    if let (Some(sp), true) = (&p.split, p.view != View::Cross && p.view.can_split()) {
-        parts.push(format!("色分け: {sp}"));
+    match (&p.split, p.view) {
+        (Some(sp), View::Combo) => parts.push(format!("積み上げ: {sp}")),
+        (Some(sp), v) if v != View::Cross && v.can_split() => parts.push(format!("色分け: {sp}")),
+        _ => {}
+    }
+    // 複合グラフ: どの線を右の目盛りで読むか（目盛りを読み違えない）
+    if let Some(Out::Combo(x)) = out {
+        let right: Vec<&str> = x.lines.iter().filter(|l| l.right).map(|l| l.name.as_str()).collect();
+        if !right.is_empty() {
+            parts.push(format!("右の目盛り: {}", right.join("・")));
+        }
     }
     if !p.filters.is_empty() {
         parts.push(p.filters.iter().map(|f| f.label()).collect::<Vec<_>>().join("・"));
@@ -229,6 +241,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive()),
         },
         Some(Out::Points(s)) => super::scatter::scatter(p, s, order, b),
+        Some(Out::Combo(x)) => super::combo::combo(p, x, order, b),
         Some(Out::Gantt(g)) => super::gantt::gantt(p, g, order, b, size.0, pans.get(&id).copied().unwrap_or_default()),
         Some(Out::Rows(r)) => table(id, r).into_any_element(),
     };

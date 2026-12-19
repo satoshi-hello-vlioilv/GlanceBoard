@@ -224,6 +224,55 @@ fn drag_from_sidebar(window: &mut gpui::Window, cx: &mut gpui::App, from: (f32, 
 
 /// 左の欄の「合金」の行（1728×1152 の見本のボード）。
 const ALLOY_ROW: (f32, f32) = (86.0, 494.0);
+/// 左の欄の「良品」の行。
+const GOOD_ROW: (f32, f32) = (86.0, 777.0);
+
+/// 複合グラフ: 件数の推移を、合金で積み上げた棒と良品の割合の線（右の目盛り）にして、幅いっぱいに広げる。
+fn combo(cx: &mut gpui::App, edit: bool) {
+    use gb_core::board::{Layer, View};
+    use gb_core::query::{Agg, Measure};
+    let id = change(
+        cx,
+        |p| p.view == View::Column,
+        |p| {
+            p.view = View::Combo;
+            p.split = Some("合金".into());
+            p.layers = vec![Layer::new(Measure::of(Agg::Mean, "良品"))];
+        },
+    );
+    widen(cx, id, edit);
+}
+
+/// パレート図: 設備ごとの横棒を、不良区分ごとの件数（「なし」を除く）の棒と、件数の累積比率の線にする。
+fn pareto(cx: &mut gpui::App) {
+    use gb_core::board::{Accum, Layer, View};
+    use gb_core::query::{Cond, Filter, Measure};
+    let id = change(
+        cx,
+        |p| p.view == View::Bar && p.group.as_deref() == Some("設備"),
+        |p| {
+            p.view = View::Combo;
+            (p.group, p.split) = (Some("不良区分".into()), None);
+            p.filters = vec![Filter { column: "不良区分".into(), cond: Cond::NotIn { values: vec!["なし".into()] } }];
+            p.layers = vec![Layer { accum: Accum::Share, ..Layer::new(Measure::count()) }];
+        },
+    );
+    widen(cx, id, false);
+}
+
+/// パネルを幅いっぱい・13 段にする（組む欄を開くなら開く）。
+fn widen(cx: &mut gpui::App, id: Option<u64>, edit: bool) {
+    if let Some(id) = id
+        && let Some(r) = state(cx).read(cx).board.as_ref().and_then(|b| b.panel(id)).and_then(|p| p.at)
+    {
+        state(cx).update(cx, |s, cx| {
+            s.place_panel(id, gb_core::layout::Rect { x: 0, w: 24, h: 11, ..r }, cx);
+            if edit {
+                s.set_editing(Some(id), cx);
+            }
+        });
+    }
+}
 
 fn scenes() -> Vec<Scene> {
     vec![
@@ -347,6 +396,11 @@ fn scenes() -> Vec<Scene> {
         ("ganttweek", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Week), false))),
         ("gantthour", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Hour), false))),
         ("ganttback", true, Some(|_, cx| gantt_back(cx))),
+        ("combo", true, Some(|_, cx| combo(cx, false))),
+        ("comboedit", true, Some(|_, cx| combo(cx, true))),
+        ("pareto", true, Some(|_, cx| pareto(cx))),
+        // 推移へ「良品」を引いた途中（「線を重ねる（複合グラフに）」が出る）
+        ("comboput", true, Some(|window, cx| drag_from_sidebar(window, cx, GOOD_ROW, (734.0, 470.0)))),
         (
             "editor",
             true,

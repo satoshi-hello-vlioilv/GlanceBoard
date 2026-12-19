@@ -95,11 +95,13 @@ pub enum View {
     Slicer,
     /// 1 行を開始〜終了の棒にして、行の列ごとに時の上へ並べる（ガントチャート）
     Gantt,
+    /// 棒（色分けなら積み上げ）に、ほかの数え方の線を重ねる（複合グラフ。単位の違う線は右の目盛り）
+    Combo,
 }
 
 impl View {
-    pub const ALL: [View; 9] =
-        [View::Kpi, View::Bar, View::Column, View::Line, View::Cross, View::Scatter, View::Gantt, View::Slicer, View::Table];
+    pub const ALL: [View; 10] =
+        [View::Kpi, View::Bar, View::Column, View::Line, View::Combo, View::Cross, View::Scatter, View::Gantt, View::Slicer, View::Table];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -112,6 +114,7 @@ impl View {
             View::Scatter => "散布図",
             View::Slicer => "スライサー",
             View::Gantt => "ガントチャート",
+            View::Combo => "複合グラフ",
         }
     }
 
@@ -127,6 +130,7 @@ impl View {
             View::Scatter => "板厚と重量のように、2 つの数の関係を点で",
             View::Slicer => "値を並べて、押してボード全体を絞る",
             View::Gantt => "1 行を開始〜終了の棒にして、設備などの行ごとに時の上へ並べる",
+            View::Combo => "積み上げの棒に、率や累計の線を重ねる。単位の違う線は右の目盛り",
         }
     }
 
@@ -137,7 +141,7 @@ impl View {
 
     /// 色分け（もう 1 つの項目）を使えるか。
     pub fn can_split(self) -> bool {
-        matches!(self, View::Bar | View::Column | View::Line | View::Cross | View::Scatter | View::Gantt)
+        matches!(self, View::Bar | View::Column | View::Line | View::Cross | View::Scatter | View::Gantt | View::Combo)
     }
 
     /// これより小さくすると中身が読めない大きさ（24 列の升の列・段）。
@@ -146,6 +150,7 @@ impl View {
             View::Kpi => (4, 4),
             View::Bar => (5, 5),
             View::Column | View::Line => (6, 5),
+            View::Combo => (8, 6),
             View::Table | View::Cross => (8, 6),
             View::Scatter => (6, 6),
             View::Slicer => (4, 4),
@@ -159,6 +164,7 @@ impl View {
             View::Kpi => Size { w: 3, h: 1 },
             View::Bar => Size { w: 4, h: 2 },
             View::Column | View::Line => Size { w: 8, h: 2 },
+            View::Combo => Size { w: 8, h: 3 },
             View::Table => Size { w: 12, h: 3 },
             View::Cross => Size { w: 8, h: 3 },
             View::Scatter => Size { w: 6, h: 3 },
@@ -174,6 +180,76 @@ pub struct Size {
     pub w: u8,
     pub h: u8,
 }
+
+/// 複合グラフに重ねる線 1 本。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub measure: Measure,
+    /// どちらの目盛りで読むか（自動: 棒と同じ単位で桁も近ければ左、違えば右）
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub side: Side,
+    /// 値をそのまま・累計・累積比率で描く
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub accum: Accum,
+}
+
+impl Layer {
+    pub fn new(measure: Measure) -> Self {
+        Layer { measure, side: Side::Auto, accum: Accum::None }
+    }
+
+    /// 線の名前（凡例・見出し）。
+    pub fn label(&self) -> String {
+        let m = self.measure.label();
+        match self.accum {
+            Accum::None => m,
+            Accum::Running => format!("{m}の累計"),
+            Accum::Share => format!("{m}の累積比率"),
+        }
+    }
+}
+
+/// 線を読む目盛り。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    #[default]
+    Auto,
+    Left,
+    Right,
+}
+
+/// 線の値の積み方。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accum {
+    /// 区切り・項目ごとの値のまま
+    #[default]
+    None,
+    /// 左から足し上げた値（推移なら「ここまでの合計」）
+    Running,
+    /// 足し上げた値の、全体に対する割合（パレート図の線。右の目盛りの 0〜100%）
+    Share,
+}
+
+impl Accum {
+    pub const ALL: [Accum; 3] = [Accum::None, Accum::Running, Accum::Share];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Accum::None => "そのまま",
+            Accum::Running => "累計",
+            Accum::Share => "累積比率",
+        }
+    }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// 複合グラフに重ねられる線の数（色で見分けられ、目盛りを読み違えない数）。
+pub const LAYERS_MAX: usize = 3;
 
 /// パネル 1 つ。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -210,6 +286,9 @@ pub struct Panel {
     /// 明細に出す列（空なら左から 8 列）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<String>,
+    /// 複合グラフで棒に重ねる線（棒は measure と split。横は group、無ければ日時の列）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
     /// このパネルだけの絞り込み
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<Filter>,
@@ -246,6 +325,7 @@ impl Panel {
             bucket: None,
             top: default_top(),
             columns: vec![],
+            layers: vec![],
             filters: vec![],
             size: view.default_size(),
             at: None,
@@ -281,6 +361,14 @@ impl Panel {
                 Some(g) => format!("{g}ごとのガントチャート{by}"),
                 None => "ガントチャート".into(),
             },
+            View::Combo => {
+                let lines: Vec<String> = self.layers.iter().map(Layer::label).collect();
+                let and = if lines.is_empty() { String::new() } else { format!("と{}", lines.join("・")) };
+                match &self.group {
+                    Some(g) => format!("{g}ごとの{m}{and}{by}"),
+                    None => format!("{m}{and}の推移{by}"),
+                }
+            }
         }
     }
 }

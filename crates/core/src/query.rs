@@ -315,7 +315,7 @@ pub fn measure(t: &Table, rows: &[u32], m: &Measure) -> Result<Option<f64>, Stri
 }
 
 /// 項目（グラフの 1 本）。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     /// 文字などの項目（値なしは BLANK）
     Text(Arc<str>),
@@ -560,6 +560,8 @@ pub enum Axis<'a> {
     Cat { column: &'a str, top: usize },
     /// 時の区切り（時の順にすべて。span があれば、その間の区切りを空いていても並べる）
     Time { column: &'a str, bucket: Option<Bucket>, span: Option<(i64, i64)> },
+    /// 分けない（全部を 1 つ。色分けの無い棒を、色分けのある物と同じ形で数える）
+    One,
 }
 
 impl<'a> Axis<'a> {
@@ -611,6 +613,7 @@ fn keyed(t: &Table, rows: &[u32], axis: Axis) -> Result<Keyed, String> {
                 }
             })
         }
+        Axis::One => Ok(Keyed { code: vec![0; rows.len()], keys: vec![Key::Text(Arc::from(""))], time: false, bucket: None }),
         Axis::Time { column, bucket, span } => {
             let c = t.need(column)?;
             if c.kind() != Kind::Time {
@@ -766,6 +769,29 @@ pub fn crosstab(t: &Table, rows: &[u32], row: Axis, col: Axis, m: &Measure) -> R
         bucket: kr.bucket,
         through: None,
     })
+}
+
+/// 決まった並びの項目ごとに数える（複合グラフの線を、棒と同じ横の並びにそろえる）。
+/// 並びに無い項目の行は、並びの最後が「ほか」（Key::Rest）ならそこで数え（どの数え方でも、まとめた行で数え直す）、無ければ数えない。
+/// 足せる数え方で行が無い項目は 0、ほかは値なし。
+pub fn along(t: &Table, rows: &[u32], axis: Axis, keys: &[Key], m: &Measure) -> Result<Vec<Option<f64>>, String> {
+    let f = Feed::new(t, m)?;
+    let k = keyed(t, rows, axis)?;
+    let at: HashMap<&Key, usize> = keys.iter().enumerate().map(|(i, k)| (k, i)).collect();
+    let rest = keys.iter().position(|k| matches!(k, Key::Rest(_)));
+    let slot: Vec<Option<usize>> = k.keys.iter().map(|key| at.get(key).copied().or(rest)).collect();
+    let mut accs: Vec<Option<Acc>> = vec![None; keys.len()];
+    for (x, &r) in rows.iter().enumerate() {
+        let c = k.code[x];
+        if c == SKIP {
+            continue;
+        }
+        if let Some(i) = slot[c as usize] {
+            f.feed(accs[i].get_or_insert_with(|| f.acc()), r as usize);
+        }
+    }
+    let empty = if m.agg.additive() { Some(0.0) } else { None };
+    Ok(accs.into_iter().map(|a| a.map_or(empty, |a| a.value(m.agg))).collect())
 }
 
 /// 選んだ行を並べ替えて、先頭の limit 行の番号を返す（列が無ければ元の順）。
