@@ -235,7 +235,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             })
             .child(
                 btn_icon(("edit", id), Ico::Edit)
-                    .when(!editing, |d| d.opacity(0.45).group_hover("panel", |s| s.opacity(1.)))
+                    .when(!editing, |d| d.opacity(0.3).group_hover("panel", |s| s.opacity(1.)))
                     .tooltip(tip("設定（見せ方・数え方・列）"))
                     .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
             ),

@@ -495,7 +495,9 @@ fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Sta
                 .child(format!("{} 〜 {}", g.bucket.label_of(first), g.bucket.label_of(last))),
         )
         .child(
+            // 送り方（ホイール）は吹き出しに（狭い窓で字が切れない。v0.11.0 の評価）
             div()
+                .id("gspan")
                 .text_size(u(fs::XS))
                 .text_color(c(pal::FAINT))
                 .whitespace_nowrap()
@@ -503,11 +505,8 @@ fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Sta
                 .text_ellipsis()
                 .min_w_0()
                 .flex_1()
-                .child(format!(
-                    "{}分を表示（全 {}）· 横のホイール・Shift＋ホイールでも送れます",
-                    time::span_words(span.1 - span.0),
-                    time::span_words(g.span.1 - g.span.0)
-                )),
+                .tooltip(crate::widgets::tip("横のホイール・Shift＋ホイール・「前へ」「次へ」で送れます"))
+                .child(format!("{}分を表示（全 {}）", time::span_words(span.1 - span.0), time::span_words(g.span.1 - g.span.0))),
         )
         .when(!k.at_end(), |d| {
             d.child(go("glatest", (None, "最新へ", Some(Ico::Latest)), false, t.len() as isize, "いちばん新しい所へ戻る"))

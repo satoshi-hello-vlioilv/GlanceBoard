@@ -315,11 +315,18 @@ pub fn check_box(on: bool, ink: u32, size: f32) -> Div {
 pub struct Trigger {
     el: Stateful<Div>,
     open: bool,
+    tip: Option<SharedString>,
 }
 
 impl Trigger {
     pub fn new(el: Stateful<Div>) -> Self {
-        Self { el, open: false }
+        Self { el, open: false, tip: None }
+    }
+
+    /// 吹き出し（窓を開いている間は出さない: 開いた窓の上に重なる。v0.11.0 の評価）。
+    pub fn tip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tip = Some(text.into());
+        self
     }
 }
 
@@ -335,7 +342,8 @@ impl gpui_component::Selectable for Trigger {
 
 impl RenderOnce for Trigger {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.el.when(self.open, |d| d.border_color(c(pal::ACC)).bg(c(pal::ACC_SOFT)))
+        let tip_text = self.tip.filter(|_| !self.open);
+        self.el.when(self.open, |d| d.border_color(c(pal::ACC)).bg(c(pal::ACC_SOFT))).when_some(tip_text, |d, t| d.tooltip(tip(t)))
     }
 }
 

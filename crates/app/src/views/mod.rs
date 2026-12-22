@@ -520,14 +520,14 @@ impl MainView {
                     .bg(c(pal::PANE))
                     .cursor_pointer()
                     .hover(|s| s.border_color(c(pal::ACC_LINE)))
-                    .tooltip(tip(format!("見る期間を選ぶ（期間は「{column}」の日時で数えます。左の欄の日時の列で替えられます）")))
                     .child(icon(Ico::Calendar, 15.).text_color(c(pal::ACC)))
                     .child(div().text_size(u(fs::MD)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal::TXT)).child(period_label))
                     .when(!self.narrow, |d| {
                         d.children(when.clone().map(|w| div().text_size(u(fs::MD)).text_color(c(pal::SUB)).nums().child(w)))
                     })
                     .child(icon(Ico::Down, 15.).text_color(c(pal::FAINT))),
-            ),
+            )
+            .tip(format!("見る期間を選ぶ（期間は「{column}」の日時で数えます。左の欄の日時の列で替えられます）")),
             choices,
         );
         let range = out.map(|o| {

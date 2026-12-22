@@ -5,10 +5,10 @@
 //! 大きさは 2160×1440・表示倍率 125% の PC と同じ（1728×1152 の論理 px を 1.25 倍で描く）。
 //! 見本のデータは作り物（gb_core::sample）。場面ごとに新しい覚えの置き場で撮る。
 
+use gb_core::layout::Rect;
 use gb_ui::state::{install, state};
 use gb_ui::views::splash::Splash;
 use gpui::{AppContext, HeadlessAppContext, Window, px, size};
-use gb_core::layout::Rect;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
