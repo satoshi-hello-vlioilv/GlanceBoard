@@ -209,6 +209,23 @@ pub fn content_rows(p: &Panel, stats: &[ColumnStat], row_px: f32) -> Option<u16>
     Some(((px / row_px).ceil() as u16).max(p.view.min_size().1))
 }
 
+/// 1 画面に収めるとき、段をどこまで高くしてよいか（px）。パネルが少ないページで、中身より大きく伸ばさない
+/// （横棒・クロス集計・スライサーは中身の高さまで、数字は 1.25 倍まで。図はほかの上限 FIT_MAX まで）。
+/// 伸ばしすぎると、中身の下に大きな空きができ、棒が縦長になる（v0.11.0 の評価）。下に残る空きは升の空き（引いて足せる所）として見せる。
+pub fn stretch_cap<'a>(panels: impl Iterator<Item = (&'a Panel, crate::layout::Rect)>, stats: &[ColumnStat]) -> f32 {
+    use crate::layout::{FIT_MAX, ROW_PX};
+    panels
+        .filter_map(|(p, r)| {
+            let px = match p.view {
+                View::Kpi => p.view.min_size().1 as f32 * ROW_PX * 1.25,
+                _ => content_rows(p, stats, 1.0)? as f32,
+            };
+            Some(px / r.h.max(1) as f32)
+        })
+        .fold(FIT_MAX, f32::min)
+        .max(ROW_PX)
+}
+
 /// 横棒のパネルが、棒の本数（＋「ほか」）をちょうど見せる高さ（段）。項目の列の種類の数が分からなければ None。
 pub fn bar_rows(p: &Panel, stats: &[ColumnStat]) -> Option<u16> {
     let n = p.group.as_deref().and_then(|g| stats.iter().find(|s| s.name == g)).map(|s| s.distinct)?;

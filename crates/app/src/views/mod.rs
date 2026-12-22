@@ -385,11 +385,10 @@ impl MainView {
         } else if computing {
             div().text_color(c(pal::ACC)).child("数えています…")
         } else {
-            div().text_color(c(pal::FAINT)).child(format!(
-                "{} 行 · {} に読み込み",
-                grouped(d.table.rows),
-                gb_core::time::format(d.at).split(' ').nth(1).unwrap_or_default()
-            ))
+            // 行の数は期間の帯（「n / 全 行」）だけで言う（同じ数を 2 か所に出さない。v0.11.0）
+            div()
+                .text_color(c(pal::FAINT))
+                .child(format!("{} に読み込み", gb_core::time::format(d.at).split(' ').nth(1).unwrap_or_default()))
         };
         // 読み込み・数え直しの間は、帯の下の端に細い進み具合の線を流す（字だけでは、離れた所から動いていると気づけない）
         let working = busy.is_some() || computing;

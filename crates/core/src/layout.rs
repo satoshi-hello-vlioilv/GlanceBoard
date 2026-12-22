@@ -45,9 +45,10 @@ impl Rect {
 }
 
 /// 1 画面に収めるときの、段の高さの下限と上限（px）。下限より細かくなるなら収めず、下へ積む（字が読めない高さにしない）。
-/// 上限は「パネルが少ないページでも画面を埋める」ための広い値（収める型で下に空きを残さない）。1 段だけの極端な形だけを抑える
+/// 上限は、パネルが少ないページで図を伸ばしすぎない値（3 倍まで。縦 1000px の棒のような形にしない。v0.11.0）。
+/// 中身の決まったパネル（横棒・数字など）は、さらに suggest::stretch_cap で中身の高さまでに抑える
 pub const FIT_MIN: f32 = 26.0;
-pub const FIT_MAX: f32 = ROW_PX * 8.0;
+pub const FIT_MAX: f32 = ROW_PX * 3.0;
 
 /// 1 画面に収める段の高さ（px）。高さ height の所へ depth 段を入れる。下限より細かくなるなら None（下へ積む）。
 pub fn fit_row(height: f32, depth: u16) -> Option<f32> {
@@ -466,8 +467,8 @@ mod tests {
         assert_eq!(fit_row(960.0, 30), Some(32.0));
         assert_eq!(fit_row(960.0, 36), Some(960.0 / 36.0));
         assert_eq!(fit_row(960.0, 40), None, "24px の段は細かすぎる（数字のパネルが切れる）");
-        assert_eq!(fit_row(960.0, 4), Some(240.0), "少ないパネルでも画面を埋める（下に空きを残さない）");
-        assert_eq!(fit_row(960.0, 2), Some(FIT_MAX), "1〜2 段だけの極端な形は大きくしすぎない");
+        assert_eq!(fit_row(960.0, 20), Some(48.0), "少し少ないなら画面を埋める");
+        assert_eq!(fit_row(960.0, 4), Some(FIT_MAX), "少ないパネルを縦長に伸ばしすぎない");
         assert_eq!(fit_row(960.0, 0), Some(ROW_PX));
     }
 
