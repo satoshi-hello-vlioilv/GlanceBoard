@@ -330,7 +330,7 @@ fn stroke(pts: &[gpui::Point<Pixels>], width: Pixels, color: gpui::Hsla, window:
 }
 
 /// 小さな推移（数字の横。最後の点に印）。最後の点が途中までなら、そこへの線と印を淡く・中を白くする。
-pub fn spark(values: Vec<f64>, partial: bool) -> impl IntoElement {
+pub fn spark(values: Vec<f64>, partial: bool, ink: u32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |b, _, window, _| {
@@ -343,17 +343,17 @@ pub fn spark(values: Vec<f64>, partial: bool) -> impl IntoElement {
             let pt = |i: usize, v: f64| at(b, i as f32 / (n - 1) as f32, 0.1 + 0.8 * ((v - lo) / span) as f32);
             let partial = partial && n > 2;
             let solid = if partial { n - 1 } else { n };
-            stroke(&(0..solid).map(|i| pt(i, values[i])).collect::<Vec<_>>(), px(1.5), alpha(pal::DATA, 0.85), window);
+            stroke(&(0..solid).map(|i| pt(i, values[i])).collect::<Vec<_>>(), px(1.5), alpha(ink, 0.85), window);
             if partial {
-                stroke(&[pt(n - 2, values[n - 2]), pt(n - 1, values[n - 1])], px(1.5), alpha(pal::DATA, 0.3), window);
+                stroke(&[pt(n - 2, values[n - 2]), pt(n - 1, values[n - 1])], px(1.5), alpha(ink, 0.3), window);
             }
             let q = pt(n - 1, values[n - 1]);
             let dot = gpui::fill(
                 Bounds::new(point(q.x - px(3.), q.y - px(3.)), gpui::size(px(6.), px(6.))),
-                c(if partial { pal::PANE } else { pal::DATA }),
+                c(if partial { pal::PANE } else { ink }),
             )
             .corner_radii(px(3.));
-            window.paint_quad(if partial { dot.border_widths(px(1.5)).border_color(alpha(pal::DATA, 0.5)) } else { dot });
+            window.paint_quad(if partial { dot.border_widths(px(1.5)).border_color(alpha(ink, 0.5)) } else { dot });
         },
     )
     .size_full()

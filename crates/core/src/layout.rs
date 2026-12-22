@@ -116,10 +116,11 @@ pub fn arrange_with(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect, 
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
-    // 大きさだけを変えた（縮めた）ときは、同じ段に並ぶ物が空いた幅を使う（その段の中だけ。読める動き）
-    if (before.x, before.y) == (target.x, target.y) && !target.covers(&before) {
+    // 縮めた・よそへ動かしたときは、元の段に並んでいた物が、抜けた幅を横へ使う（その段の中だけ。読める動き。
+    // 段に穴を残さない）
+    if !target.covers(&before) {
         let band = |r: &Rect| r.y < before.bottom() && before.y < r.bottom();
-        let may: Vec<bool> = (0..v.len()).map(|j| j != i && band(&v[j]) && band(&rects[j])).collect();
+        let may: Vec<bool> = (0..v.len()).map(|j| j != i && band(&rects[j]) && v[j].y == rects[j].y).collect();
         stretch_into_holes(&mut v, |j| may[j], false);
     }
     // ほかの物は、当たったら下へ押されるだけ（上の空きへ移したり、横へ伸ばしたりしない）。

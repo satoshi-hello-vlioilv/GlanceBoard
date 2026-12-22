@@ -253,7 +253,12 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             View::Slicer => super::slicer::slicer(p, series, b, body_h, size.1),
             _ => {
                 let labels = series.keys.iter().map(|k| k.text(series.bucket)).collect();
-                let line = Line { name: p.measure.label(), values: series.values.clone(), color: pal::DATA, soft: false };
+                let line = Line {
+                    name: p.measure.label(),
+                    values: series.values.clone(),
+                    color: crate::theme::measure_ink(&p.measure),
+                    soft: false,
+                };
                 let through = series.through.map(|t| gb_core::time::short(t, t));
                 charts::trend(
                     SharedString::from(format!("trend-{id}")),
@@ -274,7 +279,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         Some(Out::Hist(h)) => {
             let labels = h.edges.iter().take(h.counts.len()).map(|e| gb_core::fmt::grouped(*e, h.digits)).collect();
             let values = h.counts.iter().map(|c| Some(*c as f64)).collect();
-            let line = Line { name: "行の数".into(), values, color: pal::DATA, soft: false };
+            let line = Line { name: "行の数".into(), values, color: crate::theme::measure_ink(&p.measure), soft: false };
             charts::trend(
                 SharedString::from(format!("hist-{id}")),
                 Points { labels, lines: vec![line], ratio: false, unit: "行".into(), through: None, height: body_h },
@@ -485,7 +490,9 @@ fn no_rows(id: u64, b: &Board) -> impl IntoElement + use<> {
 
 /// tight: 中身が低い（比べの言葉を数字の横の 1 行へ。小さな推移は出さない）。
 fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoElement + use<> {
-    let with_spark = wide && !tight;
+    // 小さな推移の線は、数字の横の空いた幅に置く（低いパネルでも。Web のダッシュボードの数字のカードと同じく、
+    // 数だけでなく流れも一目で。v0.11.0 の 11 回目の評価）
+    let with_spark = wide && k.spark.len() >= 2;
     let delta = match (k.value, k.prev, compare_words(&b.period)) {
         (Some(now), Some(prev), Some(words)) => {
             let arrow = if now > prev {
@@ -557,10 +564,13 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoEleme
                         )
                         .when_some(num_tip, |d, t| d.tooltip(tip(t))),
                 )
-                .child(div().flex_1().min_w_0())
-                .when(with_spark, |d| {
-                    d.child(div().w(u(96.)).h(u(30.)).flex_shrink(1.).min_w_0().child(charts::spark(k.spark.clone(), k.spark_partial)))
-                })
+                .child(div().flex_1().min_w_0().flex().justify_center().when(with_spark, |d| {
+                    d.child(div().w_full().max_w(u(120.)).h(u(30.)).child(charts::spark(
+                        k.spark.clone(),
+                        k.spark_partial,
+                        crate::theme::measure_ink(&p.measure),
+                    )))
+                }))
                 // 低いパネル: 増減と比べの元を 2 行で数字の右に（1 行に詰めると比べの元が切れる）。
                 // 低くて狭いパネルでは入らないので出さず、数字に指を乗せると出す（「›」だけの切れ端を見せない）
                 .when(tight && wide, |d| d.children(delta.clone().map(|(ch, from)| delta_block(ch, from, true)))),
@@ -622,14 +632,15 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32, panel_h: f32
     let label_w = label_width(&names);
     let rows = Rows::fit(names.len(), body_h, BAR_ROW, BAR_ROW_MIN);
     let rh = rows.h;
+    let ink = crate::theme::measure_ink(&p.measure);
     let row = |label: String, v: Option<f64>, picked: bool, faded: bool| {
         let frac = (v.unwrap_or(0.0) / max).clamp(0.0, 1.0) as f32;
         let bar = if picked {
             c(pal::PICK)
         } else if faded {
-            c(pal::DATA_SOFT)
+            crate::theme::soft(ink)
         } else {
-            c(pal::DATA)
+            c(ink)
         };
         div()
             .flex()
