@@ -436,16 +436,8 @@ fn dense_lane(
                 .bottom(u(4.))
                 .px(u(1.))
                 .child(
-                    div()
-                        .size_full()
-                        .rounded(u(3.))
-                        .bg(alpha(pal::DATA, a))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(u(fs::XS))
-                        .text_color(c(if a > 0.5 { pal::PANE } else { pal::TXT }))
-                        .child(cnt.to_string()),
+                    // 濃さだけで見せる（升ごとに数を書くと表計算の升目に見え、濃淡が読めない。数は乗せると出る。v0.11.0）
+                    div().size_full().rounded(u(4.)).bg(alpha(pal::DATA, a)),
                 )
                 .tooltip(tip(format!("{name} · {}: {cnt} 本", time::date_span(from, to - 1))))
         }),

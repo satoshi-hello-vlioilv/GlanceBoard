@@ -173,7 +173,8 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
                 .absolute()
                 .left(u(-15.))
                 .top(u(GRIP_TOP))
-                .opacity(0.35)
+                // 乗せたときだけ出す（いつも出ていると、どのカードにも印が並んでうるさい。v0.11.0 の 12 回目の評価）
+                .opacity(0.)
                 .group_hover("panel", |s| s.opacity(1.))
                 .child(icon(Ico::Grip, 13.).text_color(c(pal::FAINT))),
         )
@@ -235,7 +236,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             })
             .child(
                 btn_icon(("edit", id), Ico::Edit)
-                    .when(!editing, |d| d.opacity(0.3).group_hover("panel", |s| s.opacity(1.)))
+                    .when(!editing, |d| d.opacity(0.).group_hover("panel", |s| s.opacity(1.)))
                     .tooltip(tip("設定（見せ方・数え方・列）"))
                     .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
             ),
@@ -492,7 +493,7 @@ fn no_rows(id: u64, b: &Board) -> impl IntoElement + use<> {
 fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoElement + use<> {
     // 小さな推移の線は、数字の横の空いた幅に置く（低いパネルでも。Web のダッシュボードの数字のカードと同じく、
     // 数だけでなく流れも一目で。v0.11.0 の 11 回目の評価）
-    let with_spark = wide && k.spark.len() >= 2;
+    let with_spark = k.spark.len() >= 2;
     let delta = match (k.value, k.prev, compare_words(&b.period)) {
         (Some(now), Some(prev), Some(words)) => {
             let arrow = if now > prev {
@@ -573,7 +574,11 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoEleme
                 }))
                 // 低いパネル: 増減と比べの元を 2 行で数字の右に（1 行に詰めると比べの元が切れる）。
                 // 低くて狭いパネルでは入らないので出さず、数字に指を乗せると出す（「›」だけの切れ端を見せない）
-                .when(tight && wide, |d| d.children(delta.clone().map(|(ch, from)| delta_block(ch, from, true)))),
+                .when(tight && wide, |d| d.children(delta.clone().map(|(ch, from)| delta_block(ch, from, true))))
+                // 狭いとき（設定を開いた間など）も、増減の札だけは残す（比べが消えると読めない。比べの元は吹き出し）
+                .when(tight && !wide, |d| {
+                    d.children(delta.clone().filter(|(ch, _)| !ch.is_empty()).map(|(ch, _)| delta_block(ch, String::new(), true)))
+                }),
         )
         .when(!tight, |d| {
             d.child(

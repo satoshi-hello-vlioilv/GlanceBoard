@@ -116,13 +116,21 @@ pub fn arrange_with(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect, 
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
-    // 縮めた・よそへ動かしたときは、元の段に並んでいた物が、抜けた幅を横へ使う（その段の中だけ。読める動き。
-    // 段に穴を残さない）
-    if !target.covers(&before) {
+    let resized = (before.x, before.y) == (target.x, target.y);
+    if resized {
+        // 大きさを変えたとき: 押された物は、そのまま入る上の空きへ移し、残る隙間は押された物と同じ段の物を横へ伸ばして埋める
+        // （広げた後に大きな穴を残さない。v0.11.0 の 12 回目の評価。動かしたときはしない: 動かした後の形が読めるように）
+        lift_into_holes(&mut v, Some(i));
+        let band = |r: &Rect| r.y < before.bottom() && before.y < r.bottom();
+        let may: Vec<bool> = (0..v.len()).map(|j| j != i && (v[j] != rects[j] || band(&v[j]))).collect();
+        stretch_into_holes(&mut v, |j| may[j], false);
+    } else if !target.covers(&before) {
+        // よそへ動かしたとき: 元の段に並んでいた物が、抜けた幅を横へ使う（その段の中だけ。段に穴を残さない）
         let band = |r: &Rect| r.y < before.bottom() && before.y < r.bottom();
         let may: Vec<bool> = (0..v.len()).map(|j| j != i && band(&rects[j]) && v[j].y == rects[j].y).collect();
         stretch_into_holes(&mut v, |j| may[j], false);
     }
+    compact(&mut v, None);
     // ほかの物は、当たったら下へ押されるだけ（上の空きへ移したり、横へ伸ばしたりしない）。
     // 動かした後の形が読める方を先にする（Grafana・Metabase のグリッドと同じ。v0.11.0 の 11 回目の評価）。
     // 抜けた所の空きは、Ctrl+Z か、空きを詰めるボタンで（close_gaps）
