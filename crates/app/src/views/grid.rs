@@ -212,7 +212,8 @@ impl MainView {
                 return all;
             }
             let stats = state(cx).read(cx).data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
-            b.squeezed(all, b.page, cap as u16, gb_core::suggest::fit_floor(&stats))
+            let keep = self.live.as_ref().map(|l| l.id);
+            b.squeezed(all, b.page, cap as u16, gb_core::suggest::fit_floor(&stats, keep))
         };
         let rects = match (&self.live, &col) {
             (Some(l), _) => fit_preview(b.preview(l.id, l.target), cx),

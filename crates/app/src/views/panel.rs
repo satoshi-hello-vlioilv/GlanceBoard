@@ -184,10 +184,11 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
                 .flex_1()
                 .min_w_0()
                 .child(
+                    // 数字のパネルは、見出しを控えめにして大きな数を主役にする（見出しと数が同じ強さだと、目が数に止まらない）
                     div()
                         .text_size(u(fs::MD))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(pal::TXT))
+                        .font_weight(if p.view == View::Kpi { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
+                        .text_color(c(if p.view == View::Kpi { pal::SUB } else { pal::TXT }))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
@@ -262,7 +263,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             }
         },
         Some(Out::Cross { cross: x, ratio }) => match p.view {
-            View::Bar => cross::stacked_bars(p, x, order, *ratio, b, body_h, size.1),
+            View::Bar => cross::stacked_bars(p, x, order, *ratio, b, body_h, size),
             View::Column | View::Line => cross::trend(p, x, order, *ratio, b, body_h),
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive(), body_h, size.1),
         },
@@ -299,7 +300,8 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         .border_1()
         .border_color(if editing { c(pal::ACC) } else { c(pal::LINE2) })
         .shadow(lift(if editing { Lift::Raised } else { Lift::Card }))
-        .hover(|s| s.border_color(c(pal::LINE)))
+        // 指を乗せた面は少し浮く（押せる・引ける面だと、触れる前に分かる。Web の画面と同じ手ざわり）
+        .hover(|s| s.border_color(c(pal::LINE)).shadow(lift(Lift::Raised)))
         .overflow_hidden()
         .opacity(if stale { 0.7 } else { 1. })
         .relative()
@@ -576,7 +578,15 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoEleme
 
 /// 増減（濃く）と比べの元（控え）。stacked なら 2 行で右寄せ。増減は良し悪しを色で言わない（theme の決め）。
 fn delta_block(change: String, from: String, stacked: bool) -> gpui::Div {
-    let ch = div().text_size(u(fs::SM)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal::TXT)).whitespace_nowrap().child(change);
+    // 増減は小さな札（丸い地）に載せる。色は付けない（良し悪しは数える物で逆になるので、theme の決め）
+    let ch = div()
+        .when(!change.is_empty(), |d| d.px(u(7.)).py(u(1.)).rounded_full().bg(c(pal::SURFACE)).border_1().border_color(c(pal::LINE2)))
+        .text_size(u(fs::SM))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(pal::TXT))
+        .whitespace_nowrap()
+        .nums()
+        .child(change);
     let from = div().text_size(u(fs::XS)).text_color(c(pal::SUB)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(from);
     if stacked {
         div().flex().flex_col().flex_shrink(1.).min_w_0().overflow_hidden().items_end().gap(u(1.)).child(ch).child(from)
@@ -645,10 +655,10 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32, panel_h: f32
             .child(
                 div()
                     .flex_1()
-                    .h(u((rh * 0.5).round().clamp(8.0, 12.0)))
-                    .rounded(u(3.))
+                    .h(u((rh * 0.42).round().clamp(7.0, 10.0)))
+                    .rounded_full()
                     .bg(c(pal::LINE2))
-                    .child(div().h_full().w(relative(frac)).min_w(u(2.)).rounded(u(3.)).bg(bar)),
+                    .child(div().h_full().w(relative(frac)).min_w(u(4.)).rounded_full().bg(bar)),
             )
             .child(
                 div()
@@ -774,7 +784,8 @@ fn table(id: u64, r: &gb_core::eval::Rows, body_h: f32) -> impl IntoElement + us
             .when(head, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(pal::SUB)))
             .child(text)
     };
-    let header = div().flex().h(u(28.)).items_center().border_b_1().border_color(c(pal::LINE)).text_size(u(fs::SM)).children(
+    // 見出しの行は淡い地の帯（Web の表と同じ。中身の行と見分けやすい）、行は指を乗せると色が付く
+    let header = div().flex().h(u(28.)).items_center().rounded(u(6.)).bg(c(pal::SURFACE)).text_size(u(fs::SM)).children(
         r.columns.iter().zip(&numeric).map(|((n, k), &num)| {
             let mark = match k {
                 Kind::Time => "時 ",
@@ -789,12 +800,15 @@ fn table(id: u64, r: &gb_core::eval::Rows, body_h: f32) -> impl IntoElement + us
     let rows =
         div().id(("rows", id)).h(u(whole * ROW_H)).flex_none().overflow_y_scroll().children(r.cells.iter().enumerate().map(|(i, row)| {
             div()
+                .id(("row", id * 100_000 + i as u64))
                 .flex()
                 .h(u(ROW_H))
                 .items_center()
                 .text_size(u(fs::SM))
                 .text_color(c(pal::TXT))
-                .when(i % 2 == 1, |d| d.bg(c(pal::SURFACE)))
+                .border_b_1()
+                .border_color(c(pal::LINE2))
+                .hover(|s| s.bg(alpha(pal::ACC, 0.05)))
                 .children(row.iter().zip(&numeric).map(|(t, &num)| cell(t.clone(), num, false)))
         }));
     let foot = if r.total > r.cells.len() {

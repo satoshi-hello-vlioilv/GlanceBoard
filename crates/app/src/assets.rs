@@ -9,6 +9,7 @@ use std::borrow::Cow;
 /// この画面の印（名前 → SVG）。`widgets::icon` で使う。
 const ICONS: &[(&str, &[u8])] = &[
     ("gb/arrow-up-down.svg", include_bytes!("../assets/icons/arrow-up-down.svg")),
+    ("gb/calendar.svg", include_bytes!("../assets/icons/calendar.svg")),
     ("gb/chart-bar.svg", include_bytes!("../assets/icons/chart-bar.svg")),
     ("gb/chart-column.svg", include_bytes!("../assets/icons/chart-column.svg")),
     ("gb/chart-gantt.svg", include_bytes!("../assets/icons/chart-gantt.svg")),
@@ -17,6 +18,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("gb/chart-no-axes-combined.svg", include_bytes!("../assets/icons/chart-no-axes-combined.svg")),
     ("gb/chart-scatter.svg", include_bytes!("../assets/icons/chart-scatter.svg")),
     ("gb/check.svg", include_bytes!("../assets/icons/check.svg")),
+    ("gb/chevron-down.svg", include_bytes!("../assets/icons/chevron-down.svg")),
     ("gb/chevron-left.svg", include_bytes!("../assets/icons/chevron-left.svg")),
     ("gb/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),
     ("gb/chevrons-right.svg", include_bytes!("../assets/icons/chevrons-right.svg")),

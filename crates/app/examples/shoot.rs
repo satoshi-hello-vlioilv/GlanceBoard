@@ -243,9 +243,9 @@ fn click_at(window: &mut gpui::Window, cx: &mut gpui::App, at: (f32, f32)) {
 }
 
 /// 左の欄の「合金」の行（1728×1152 の見本のボード）。
-const ALLOY_ROW: (f32, f32) = (86.0, 492.0);
+const ALLOY_ROW: (f32, f32) = (86.0, 427.0);
 /// 左の欄の「良品」の行。
-const GOOD_ROW: (f32, f32) = (86.0, 776.0);
+const GOOD_ROW: (f32, f32) = (86.0, 710.0);
 
 /// 複合グラフ: 件数の推移を、合金で積み上げた棒と良品の割合の線（右の目盛り）にして、幅いっぱいに広げる。
 fn combo(cx: &mut gpui::App, edit: bool) {

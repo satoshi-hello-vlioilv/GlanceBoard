@@ -5,7 +5,7 @@
 use super::pick_file;
 use crate::state::state;
 use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::{btn, btn_primary, card, heading, tip};
+use crate::widgets::{self, Ico, btn, btn_primary, card, heading, tip};
 use gpui::prelude::*;
 use gpui::{App, FontWeight, Image, div, img};
 use std::sync::Arc;
@@ -55,9 +55,12 @@ pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement + use<> {
         .items_center()
         .gap(u(14.))
         .py(u(40.))
+        // 点線の枠は「ここへ落とせる」の決まった形（Web のアップロード欄と同じ）
         .border_2()
+        .border_dashed()
         .border_color(c(pal::ACC_LINE))
         .bg(c(pal::PANE))
+        .hover(|s| s.border_color(c(pal::ACC)))
         .drag_over::<gpui::ExternalPaths>(|st, _, _, _| st.bg(c(pal::DROP)).border_color(c(pal::OK)))
         .child(
             div()
@@ -67,10 +70,7 @@ pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement + use<> {
                 .size(u(56.))
                 .rounded_full()
                 .bg(c(pal::ACC_SOFT))
-                .text_size(u(26.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(c(pal::ACC))
-                .child("↓"),
+                .child(widgets::icon(Ico::Open, 26.).text_color(c(pal::ACC))),
         )
         .child(div().text_size(u(fs::XL)).font_weight(FontWeight::SEMIBOLD).child("Parquet・SQLite のファイルを、ここへ落とす"))
         .child(
@@ -127,7 +127,7 @@ pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement + use<> {
             .h(u(48.))
             .px(u(14.))
             .rounded(u(8.))
-            .child(div().text_size(u(18.)).text_color(c(pal::ACC)).child("▦"))
+            .child(widgets::icon(Ico::Table, 18.).text_color(c(pal::ACC)))
             .child(
                 div()
                     .flex()
@@ -166,7 +166,9 @@ pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement + use<> {
         div().flex().flex_col().gap(u(6.)).child(heading("最近のファイル")).child(card().p(u(6.)).flex().flex_col().children(rows))
     });
 
-    div().id("welcome").size_full().flex().flex_col().justify_center().overflow_y_scroll().bg(c(pal::BG)).child(
+    // 地は上から淡い藍が消えていく色（入り口に明るさと奥行きを足す。読む所の字の地は白い面のまま）
+    let glow = gpui::linear_gradient(180., gpui::linear_color_stop(c(pal::ACC_SOFT), 0.), gpui::linear_color_stop(c(pal::BG), 0.55));
+    div().id("welcome").size_full().flex().flex_col().justify_center().overflow_y_scroll().bg(glow).child(
         div()
             .flex()
             .flex_col()
@@ -204,7 +206,7 @@ pub fn welcome(icon: Arc<Image>, cx: &App) -> impl IntoElement + use<> {
                     .bg(alpha(pal::ACC, 0.04))
                     .child(how("1", "開く", "ファイルを落とすか選ぶと、表の形からボードを自動で組みます"))
                     .child(how("2", "絞る", "期間を選び、横棒を押すと、ボード全体がその値で絞られます"))
-                    .child(how("3", "組み直す", "パネルに指を乗せると出る編集の印で、見せ方と数え方を変えます。変えた物は自動で覚えます")),
+                    .child(how("3", "組み直す", "左の列をボードへ引くか、パネルの ✎ で見せ方と数え方を変えます。変えた物は自動で覚えます")),
             ),
     )
 }

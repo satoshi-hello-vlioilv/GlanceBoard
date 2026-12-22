@@ -207,6 +207,8 @@ pub enum Ico {
     SideOpen,
     Check,
     Warn,
+    Down,
+    Calendar,
 }
 
 impl Ico {
@@ -244,6 +246,8 @@ impl Ico {
             Ico::SideOpen => "gb/panel-left-open.svg",
             Ico::Check => "gb/check.svg",
             Ico::Warn => "gb/circle-alert.svg",
+            Ico::Down => "gb/chevron-down.svg",
+            Ico::Calendar => "gb/calendar.svg",
         }
     }
 
@@ -304,4 +308,134 @@ pub fn check_box(on: bool, ink: u32, size: f32) -> Div {
         .border_color(c(if on { ink } else { pal::REST }))
         .bg(c(if on { ink } else { pal::PANE }))
         .when(on, |d| d.child(icon(Ico::Check, size - 4.).text_color(c(pal::PANE))))
+}
+
+/// 開く窓（Popover）のきっかけ。開いている間は枠を藍にする（どの物の窓かが分かる）。
+#[derive(IntoElement)]
+pub struct Trigger {
+    el: Stateful<Div>,
+    open: bool,
+}
+
+impl Trigger {
+    pub fn new(el: Stateful<Div>) -> Self {
+        Self { el, open: false }
+    }
+}
+
+impl gpui_component::Selectable for Trigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl RenderOnce for Trigger {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.el.when(self.open, |d| d.border_color(c(pal::ACC)).bg(c(pal::ACC_SOFT)))
+    }
+}
+
+/// 選んだときにすること。
+pub type Act = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// 選ぶ窓の 1 行。
+pub struct Choice {
+    pub label: SharedString,
+    /// 列の型の印（列を選ぶとき）
+    pub kind: Option<gb_core::table::Kind>,
+    /// 右の控え（種類の数など）
+    pub note: Option<String>,
+    pub on: bool,
+    pub act: Act,
+}
+
+impl Choice {
+    pub fn new(label: impl Into<SharedString>, on: bool, act: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self { label: label.into(), kind: None, note: None, on, act: std::rc::Rc::new(act) }
+    }
+    pub fn kind(mut self, k: gb_core::table::Kind) -> Self {
+        self.kind = Some(k);
+        self
+    }
+    pub fn note(mut self, n: impl Into<String>) -> Self {
+        self.note = Some(n.into());
+        self
+    }
+}
+
+/// 1 つを選ぶ欄（Web の select と同じ形: 今の値と ▾ を見せ、押すと一覧の窓。札を並べないので、選ぶ物が多くても欄は 1 行）。
+/// placeholder: 何も選んでいないときの字。
+pub fn select(id: impl Into<ElementId>, placeholder: &str, choices: Vec<Choice>) -> gpui_component::popover::Popover {
+    let id: ElementId = id.into();
+    let current = choices.iter().find(|c| c.on);
+    let (label, kind) = current.map_or((SharedString::from(placeholder.to_string()), None), |c| (c.label.clone(), c.kind));
+    let picked = current.is_some();
+    let trigger = div()
+        .id(id.clone())
+        .flex()
+        .items_center()
+        .gap(u(8.))
+        .w_full()
+        .h(u(34.))
+        .px(u(10.))
+        .rounded(u(8.))
+        .border_1()
+        .border_color(c(pal::LINE))
+        .bg(c(pal::PANE))
+        .cursor_pointer()
+        .hover(|s| s.border_color(c(pal::ACC_LINE)))
+        .children(kind.map(kind_mark))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(u(fs::MD))
+                .text_color(c(if picked { pal::TXT } else { pal::FAINT }))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(label),
+        )
+        .child(icon(Ico::Down, 15.).text_color(c(pal::FAINT)));
+    menu(id, Trigger::new(trigger), choices).trigger_style(gpui::StyleRefinement::default().w_full())
+}
+
+/// 窓に一覧を出す（select と、上の帯の期間などで同じ形）。押すと選んで閉じる。
+pub fn menu(id: ElementId, trigger: Trigger, choices: Vec<Choice>) -> gpui_component::popover::Popover {
+    let choices = std::rc::Rc::new(choices);
+    gpui_component::popover::Popover::new(id).trigger(trigger).content(move |_, _, cx| {
+        let pop = cx.entity().downgrade();
+        div().id("menu").flex().flex_col().gap(u(1.)).min_w(u(220.)).max_h(u(360.)).overflow_y_scroll().children(
+            choices.iter().enumerate().map(|(i, ch)| {
+                let act = ch.act.clone();
+                let pop = pop.clone();
+                div()
+                    .id(("choice", i))
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .h(u(32.))
+                    .px(u(8.))
+                    .rounded(u(6.))
+                    .cursor_pointer()
+                    .text_size(u(fs::MD))
+                    .when(ch.on, |d| d.bg(c(pal::ACC_SOFT)).text_color(c(pal::ACC)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!ch.on, |d| d.text_color(c(pal::TXT)).hover(|s| s.bg(c(pal::SURFACE))))
+                    .children(ch.kind.map(kind_mark))
+                    .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(ch.label.clone()))
+                    .children(ch.note.clone().map(|n| div().flex_none().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child(n)))
+                    .child(div().w(u(16.)).flex_none().when(ch.on, |d| d.child(icon(Ico::Check, 14.).text_color(c(pal::ACC)))))
+                    .on_click(move |_, window, cx| {
+                        act(window, cx);
+                        if let Some(p) = pop.upgrade() {
+                            p.update(cx, |s, cx| s.dismiss(window, cx));
+                        }
+                    })
+            }),
+        )
+    })
 }

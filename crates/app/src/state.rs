@@ -112,6 +112,8 @@ pub struct AppState {
     pub pans: HashMap<u64, Pan>,
     /// 見せたいパネル（足した・写したばかり）。升はそこまで送って見せる（足した物が画面の外で、気づけないのを防ぐ）
     pub reveal: Option<u64>,
+    /// 人が今動かした・大きさを変えたパネル（収めるときに、その高さは変えない）
+    touched: Option<u64>,
     /// 数え直しの番号（古い答えを捨てる）
     eval_gen: u64,
     /// 前に数えた答え（その時の表と組で。表が替わったら使わない）
@@ -234,6 +236,7 @@ impl AppState {
             history: History::default(),
             pans: HashMap::new(),
             reveal: None,
+            touched: None,
             eval_gen: 0,
             memo: None,
             load_gen: 0,
@@ -446,7 +449,9 @@ impl AppState {
         let Some(before) = self.board.clone() else { return false };
         let mut b = before.clone();
         let stats = self.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
-        if b.scroll || !b.squeeze_page(b.page, cap, suggest::fit_floor(&stats)) {
+        // 人が今変えたパネルは、その高さのまま（変えた直後だけ。開いた・窓を変えただけなら、どれも同じに扱う）
+        let keep = self.touched.filter(|_| self.history.recent(Instant::now()));
+        if b.scroll || !b.squeeze_page(b.page, cap, suggest::fit_floor(&stats, keep)) {
             return false;
         }
         let n = b.panels.iter().zip(&before.panels).filter(|(a, z)| a.at.map(|r| r.h) != z.at.map(|r| r.h)).count();
@@ -640,6 +645,7 @@ impl AppState {
 
     /// パネルを下へ伸ばす（入りきらない中身を見せる。下の物は押し下げる）。
     pub fn grow_panel(&mut self, id: u64, rows: u16, cx: &mut Context<Self>) {
+        self.touched = Some(id);
         self.edit(cx, |b| {
             if let Some(r) = b.panel(id).and_then(|p| p.at) {
                 b.place(id, Rect { h: r.h + rows, ..r });
@@ -753,6 +759,7 @@ impl AppState {
 
     /// パネルを置く（動かす・大きさを変える）。当たったパネルは下へ押される。
     pub fn place_panel(&mut self, id: u64, at: Rect, cx: &mut Context<Self>) {
+        self.touched = Some(id);
         self.edit(cx, |b| b.place(id, at));
     }
 

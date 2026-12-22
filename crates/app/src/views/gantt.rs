@@ -173,9 +173,11 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
     let unit = track_w / all_ticks.len().max(1) as f32;
     let every = (label_px(g.bucket) / unit).ceil().max(1.0) as usize;
     let line_every = (6.0 / unit).ceil().max(1.0) as usize;
-    // 棒が細かすぎて字も入らず、段が重なって粒の壁になるなら、棒の代わりに区切りごとの本数を濃さで見せる
-    // （読めない棒を並べない。目盛りを細かくすると棒に戻る。v0.10.0 の 8 回目の評価）
-    let dense = is_dense(g, span, track_w);
+    // 粗い目盛りを選んで、棒が細かすぎて字も入らず、段が重なって粒の壁になるなら、棒の代わりに区切りごとの本数を濃さで見せる
+    // （読めない棒を並べない。目盛りを細かくすると棒に戻る。v0.10.0 の 8 回目の評価）。
+    // 目盛りが自動なら、いつも棒（ガントにしたら、まず棒が見える。9 回目の評価）。
+    // 決めるのは全部の棒の長さで（送った所で描き方が変わらない）
+    let dense = p.bucket.is_some() && is_dense(g, span, track_w);
     let cells = dense.then(|| counts(g, span, (track_w / CELL_PX).floor().max(1.0) as usize));
 
     // 軸の字（重ならない間隔ごと）
@@ -366,16 +368,10 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
 const CELL_PX: f32 = 26.0;
 const DENSE_H: f32 = 30.0;
 
-/// 棒の真ん中の太さが字の入らない細さで、しかも段が 4 つ以上重なる行がある（粒の壁になる）。
+/// 棒の真ん中の太さ（今の目盛りの尺で、全部の棒から）が字の入らない細さで、しかも段が 4 つ以上重なる行がある（粒の壁になる）。
 fn is_dense(g: &Gantt, span: (i64, i64), track_w: f32) -> bool {
     let len = (span.1 - span.0).max(1) as f32;
-    let widths: Vec<f32> = g
-        .lanes
-        .iter()
-        .flat_map(|l| &l.bars)
-        .filter(|b| b.to > span.0 && b.from < span.1)
-        .map(|b| (b.to.min(span.1) - b.from.max(span.0)) as f32 / len * track_w)
-        .collect();
+    let widths: Vec<f32> = g.lanes.iter().flat_map(|l| &l.bars).map(|b| (b.to - b.from).max(0) as f32 / len * track_w).collect();
     if widths.is_empty() {
         return false;
     }

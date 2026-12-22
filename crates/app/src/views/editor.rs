@@ -6,7 +6,7 @@
 use super::grid::ColumnDrag;
 use crate::state::{Data, state};
 use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::{Ico, Tone, btn, chip, heading, icon, kind_mark, labeled, seg, seg_btn, tip};
+use crate::widgets::{Choice, Ico, Tone, btn, chip, heading, icon, kind_mark, labeled, seg, seg_btn, select, tip};
 use gb_core::board::{Accum, Board, LAYERS_MAX, Layer, Panel, Side, View};
 use gb_core::layout::{self, COLS, Rect};
 use gb_core::profile::ColumnStat;
@@ -57,6 +57,19 @@ fn distinct_note(s: &ColumnStat, top: usize) -> String {
     }
 }
 
+/// 時の区切り（目盛り）を選ぶ欄。自動と 11 の単位を、札を並べずに 1 つの欄で（v0.11.0）。
+/// scale: ガントの目盛りの名前（「時刻」など）で出す。
+fn bucket_select(key: &'static str, current: Option<Bucket>, scale: bool, auto_note: &'static str, id: u64) -> impl IntoElement {
+    let st = move |cx: &mut gpui::App, f: Box<dyn FnOnce(&mut Panel)>| state(cx).update(cx, |s, cx| s.update_panel(id, cx, f));
+    let mut choices =
+        vec![Choice::new("自動", current.is_none(), move |_, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))).note(auto_note)];
+    for k in Bucket::ALL {
+        let label = if scale { k.scale_label().to_string() } else { k.label().trim_end_matches("ごと").to_string() };
+        choices.push(Choice::new(label, current == Some(k), move |_, cx| st(cx, Box::new(move |p: &mut Panel| p.bucket = Some(k)))));
+    }
+    div().w_full().child(select(key, "自動", choices))
+}
+
 /// 項目の列を 1 つ選ぶ札の並び。none: 「なし」の札の言葉（選ばない事もできるとき）。skip: 選べない列（もう一方で使っている）。
 #[allow(clippy::too_many_arguments)]
 fn pick_column(
@@ -70,40 +83,40 @@ fn pick_column(
     id: u64,
 ) -> Div {
     let st = move |cx: &mut gpui::App, f: Box<dyn FnOnce(&mut Panel)>| state(cx).update(cx, |s, cx| s.update_panel(id, cx, f));
-    let mut w = wrap();
+    // 札を並べず、今の値と ▾ の欄 1 つにする（押すと一覧。列が多くても欄の高さは変わらない。v0.11.0）
+    let cols: Vec<_> = cols.into_iter().filter(|(_, s)| Some(s.name.as_str()) != skip).collect();
+    let mut choices = vec![];
     if let Some(label) = none {
         let set = set.clone();
-        w = w.child(
-            chip((key, usize::MAX), label.to_string(), if current.is_none() { Tone::Info } else { Tone::Plain })
-                .cursor_pointer()
-                .when(current.is_none(), |d| d.font_weight(FontWeight::SEMIBOLD))
-                .when(current.is_some(), |d| d.hover(|s| s.border_color(c(pal::ACC))))
-                .on_click(move |_, _, cx| {
-                    let set = set.clone();
-                    st(cx, Box::new(move |p: &mut Panel| set(p, None)))
-                }),
+        choices.push(Choice::new(label, current.is_none(), move |_, cx| {
+            let set = set.clone();
+            st(cx, Box::new(move |p: &mut Panel| set(p, None)))
+        }));
+    }
+    for (_, s) in &cols {
+        let (name, set) = (s.name.clone(), set.clone());
+        choices.push(
+            Choice::new(s.name.clone(), current == Some(s.name.as_str()), move |_, cx| {
+                let (name, set) = (name.clone(), set.clone());
+                st(cx, Box::new(move |p: &mut Panel| set(p, Some(name))))
+            })
+            .kind(s.kind)
+            .note(distinct_note(s, top)),
         );
     }
     // 左の欄から列を引いてきても入る（選べる列だけ）
-    let cols: Vec<_> = cols.into_iter().filter(|(_, s)| Some(s.name.as_str()) != skip).collect();
     let allowed: Vec<String> = cols.iter().map(|(_, s)| s.name.clone()).collect();
     let set_drop = set.clone();
-    w = w
+    div()
+        .w_full()
         .rounded(u(8.))
         .can_drop(move |v, _, _| v.downcast_ref::<ColumnDrag>().is_some_and(|d| allowed.iter().any(|a| a.as_str() == d.name.as_ref())))
         .drag_over::<ColumnDrag>(|st, _, _, _| st.bg(alpha(pal::ACC, 0.12)))
         .on_drop(move |d: &ColumnDrag, _, cx| {
             let (name, set) = (d.name.to_string(), set_drop.clone());
             st(cx, Box::new(move |p: &mut Panel| set(p, Some(name))))
-        });
-    w.children(cols.into_iter().map(|(i, s)| {
-        let on = current == Some(s.name.as_str());
-        let (name, set) = (s.name.clone(), set.clone());
-        column_chip((key, i), &s.name, s.kind, on, Some(distinct_note(s, top))).on_click(move |_, _, cx| {
-            let (name, set) = (name.clone(), set.clone());
-            st(cx, Box::new(move |p: &mut Panel| set(p, Some(name))))
         })
-    }))
+        .child(select(key, "列を選ぶ", choices))
 }
 
 /// 日時の列。
@@ -206,14 +219,20 @@ fn layer_card(d: &Data, j: usize, l: &Layer, id: u64) -> Div {
         })
     }));
     let cols = l.measure.agg.needs_column().then(|| {
-        wrap().children(d.stats.iter().enumerate().filter(|(_, s)| l.measure.agg.fits(s.kind)).map(|(i, s)| {
-            let on = l.measure.column.as_deref() == Some(s.name.as_str());
-            let name = s.name.clone();
-            column_chip(("lcol", j * 1000 + i), &s.name, s.kind, on, None).on_click(move |_, _, cx| {
-                let name = name.clone();
-                st(cx, Box::new(move |l: &mut Layer| l.measure.column = Some(name)))
+        let choices = d
+            .stats
+            .iter()
+            .filter(|s| l.measure.agg.fits(s.kind))
+            .map(|s| {
+                let name = s.name.clone();
+                Choice::new(s.name.clone(), l.measure.column.as_deref() == Some(s.name.as_str()), move |_, cx| {
+                    let name = name.clone();
+                    st(cx, Box::new(move |l: &mut Layer| l.measure.column = Some(name)))
+                })
+                .kind(s.kind)
             })
-        }))
+            .collect();
+        div().w_full().child(select(("lcol", j), "列を選ぶ", choices))
     });
     let additive = l.measure.agg.additive();
     let accums = seg().children(Accum::ALL.into_iter().enumerate().map(|(i, a)| {
@@ -303,17 +322,7 @@ fn combo_section(p: &Panel, d: &Data, b: &Board, id: u64) -> Div {
         }));
     let mut sec = section("横（何で並べるか）").child(kind);
     if by_time {
-        let mut s = seg().flex_wrap().child(
-            seg_btn("cbucket-auto", "自動", p.bucket.is_none()).on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))),
-        );
-        for (i, k) in Bucket::ALL.into_iter().enumerate() {
-            let label = k.label().trim_end_matches("ごと").to_string();
-            s = s.child(
-                seg_btn(("cbucket", i), label, p.bucket == Some(k))
-                    .on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.bucket = Some(k)))),
-            );
-        }
-        sec = sec.child(s);
+        sec = sec.child(bucket_select("cbucket", p.bucket, false, "期間に合わせる", id));
     } else {
         let tops = seg().children([5usize, 10, 15, 20].into_iter().map(|n| {
             seg_btn(("ctop", n), format!("{n} 本"), p.top == n).on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.top = n)))
@@ -382,17 +391,7 @@ fn gantt_section(p: &Panel, d: &Data, id: u64) -> Div {
     let tops = seg().children([10usize, 20, 30, 50].into_iter().map(|n| {
         seg_btn(("gtop", n), format!("{n} 行"), p.top == n).on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.top = n)))
     }));
-    let mut scales = seg().flex_wrap().child(
-        seg_btn("gscale-auto", "自動", p.bucket.is_none())
-            .tooltip(tip("見る範囲（期間）の長さに合わせて、目盛りが読みやすい単位を選ぶ"))
-            .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))),
-    );
-    for (i, k) in Bucket::ALL.into_iter().enumerate() {
-        scales = scales.child(
-            seg_btn(("gscale", i), k.scale_label(), p.bucket == Some(k))
-                .on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.bucket = Some(k)))),
-        );
-    }
+    let scales = bucket_select("gscale", p.bucket, true, "棒の長さに合わせる", id);
     let mut labels: Vec<(usize, &ColumnStat)> = d.stats.iter().enumerate().filter(|(_, s)| s.kind != Kind::Time).collect();
     labels.sort_by_key(|(_, s)| !s.identifier);
     let label = pick_column("glabel", labels, p.label.as_deref(), None, Some("なし"), 0, |p, v| p.label = v, id);
@@ -463,6 +462,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
             // クロス集計・散布図・スライサーへ替えるときは、使う列を先に選んでおく（空のパネルを見せない）
             let cats: Vec<String> = category_columns(d).into_iter().filter(|(_, s)| s.categorical).map(|(_, s)| s.name.clone()).collect();
             let nums: Vec<String> = number_columns(d).into_iter().map(|(_, s)| s.name.clone()).collect();
+            let fit_mode = !b.scroll;
             let mut gantt = p.clone();
             gantt_defaults(&mut gantt, d, b.time_column.as_deref());
             let mut combo = p.clone();
@@ -508,9 +508,15 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
                                 }
                                 p.view = v;
                                 p.size = v.default_size();
-                                // 見せ方に合う大きさへ（左上はそのまま。当たった物は下へ押される）
-                                let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
-                                p.at = p.at.map(|r| Rect { w: s.w, h: s.h, ..r });
+                                if fit_mode {
+                                    // 1 画面に収める型では、今の大きさのまま（読める最小より小さければそこまで）。
+                                    // 見せ方を替えただけでボードが崩れたり、ほかのパネルが低くなったりしない（v0.11.0）
+                                    p.at = p.at.map(|r| r.fit(v.min_size()));
+                                } else {
+                                    // 見せ方に合う大きさへ（左上はそのまま。当たった物は下へ押される）
+                                    let s = layout::from_legacy(0, 0, p.size.w, p.size.h);
+                                    p.at = p.at.map(|r| Rect { w: s.w, h: s.h, ..r });
+                                }
                             }
                         }),
                     )
@@ -566,15 +572,18 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
     // 散布図は行ごとの値、スライサーは件数なので、数え方は選ばせない
     let counts = !matches!(p.view, View::Scatter | View::Slicer | View::Gantt | View::Hist);
     if p.measure.agg.needs_column() {
-        let cols = wrap().children(d.stats.iter().enumerate().filter(|(_, s)| p.measure.agg.fits(s.kind)).map(|(i, s)| {
-            let on = p.measure.column.as_deref() == Some(s.name.as_str());
-            let name = s.name.clone();
-            column_chip(("mcol", i), &s.name, s.kind, on, None).on_click(move |_, _, cx| {
-                let name = name.clone();
-                st(cx, Box::new(move |p: &mut Panel| p.measure.column = Some(name)))
-            })
-        }));
-        what = what.child(cols);
+        let fits: Vec<_> = d.stats.iter().enumerate().filter(|(_, s)| p.measure.agg.fits(s.kind)).collect();
+        let cols = pick_column(
+            "mcol",
+            fits,
+            p.measure.column.as_deref(),
+            None,
+            None,
+            0,
+            |p, v| p.measure.column = v.or(p.measure.column.take()),
+            id,
+        );
+        what = what.child(div().pt(u(6.)).child(cols));
     }
     if p.measure.agg == Agg::Mean && p.measure.column.as_deref().and_then(|c| d.stat(c)).is_some_and(|s| s.kind == Kind::Bool) {
         what = what.child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child("はい/いいえの列の平均は「はい」の割合（%）で出します"));
@@ -631,34 +640,13 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         );
     }
     if p.view.needs_time() {
-        let mut s = seg().flex_wrap().child(
-            seg_btn("bucket-auto", "自動", p.bucket.is_none())
-                .tooltip(tip("期間の長さに合わせて、点が読みやすい数になる区切りを選ぶ"))
-                .on_click(move |_, _, cx| st(cx, Box::new(|p: &mut Panel| p.bucket = None))),
-        );
-        for (i, k) in Bucket::ALL.into_iter().enumerate() {
-            let label = k.label().trim_end_matches("ごと").to_string();
-            s = s.child(
-                seg_btn(("bucket", i), label, p.bucket == Some(k))
-                    .on_click(move |_, _, cx| st(cx, Box::new(move |p: &mut Panel| p.bucket = Some(k)))),
-            );
-        }
+        let s = bucket_select("bucket", p.bucket, false, "期間に合わせる", id);
         split = Some(section(&format!("区切り（{}）", b.time_column.clone().unwrap_or_default())).child(s));
         colored = Some(colors(None));
     }
     if p.view == View::Scatter {
         let mut xs = number_columns(d);
         xs.extend(d.stats.iter().enumerate().filter(|(_, s)| s.kind == Kind::Time));
-        let pick_num = |key: &'static str, cols: Vec<(usize, &ColumnStat)>, current: Option<&str>, set: fn(&mut Panel, String)| {
-            wrap().children(cols.into_iter().map(move |(i, s)| {
-                let on = current == Some(s.name.as_str());
-                let name = s.name.clone();
-                column_chip((key, i), &s.name, s.kind, on, None).on_click(move |_, _, cx| {
-                    let name = name.clone();
-                    st(cx, Box::new(move |p: &mut Panel| set(p, name)))
-                })
-            }))
-        };
         let swap = btn("xy-swap", "⇅ 横と縦を入れ替える").on_click(move |_, _, cx| {
             st(
                 cx,
@@ -671,9 +659,18 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         });
         split = Some(
             section("横（X）")
-                .child(pick_num("sx", xs, p.x.as_deref(), |p, v| p.x = Some(v)))
+                .child(pick_column("sx", xs, p.x.as_deref(), None, None, 0, |p, v| p.x = v.or(p.x.take()), id))
                 .child(div().pt(u(8.)).child(heading("縦（Y）")))
-                .child(pick_num("sy", number_columns(d), p.measure.column.as_deref(), |p, v| p.measure.column = Some(v)))
+                .child(pick_column(
+                    "sy",
+                    number_columns(d),
+                    p.measure.column.as_deref(),
+                    None,
+                    None,
+                    0,
+                    |p, v| p.measure.column = v.or(p.measure.column.take()),
+                    id,
+                ))
                 .child(div().flex().child(swap))
                 .child(div().text_size(u(fs::XS)).text_color(c(pal::SUB)).child(format!(
                     "1 点が 1 行。{} 点より多いときは等しい間隔で間引き、直線と相関は全部の行で引きます",
@@ -683,14 +680,7 @@ pub fn editor(p: &Panel, d: &Data, b: &Board, title: &Entity<InputState>) -> Any
         colored = Some(colors(None));
     }
     if p.view == View::Hist {
-        let cols = wrap().children(number_columns(d).into_iter().map(|(i, s)| {
-            let on = p.x.as_deref() == Some(s.name.as_str());
-            let name = s.name.clone();
-            column_chip(("hcol", i), &s.name, s.kind, on, None).on_click(move |_, _, cx| {
-                let name = name.clone();
-                st(cx, Box::new(move |p: &mut Panel| p.x = Some(name)))
-            })
-        }));
+        let cols = pick_column("hcol", number_columns(d), p.x.as_deref(), None, None, 0, |p, v| p.x = v.or(p.x.take()), id);
         split = Some(
             section("値の列（ばらつきを見る数の列）").child(cols).child(
                 div()

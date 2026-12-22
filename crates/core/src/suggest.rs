@@ -186,9 +186,11 @@ fn fit_bars(b: &mut Board, stats: &[ColumnStat]) {
 
 /// 1 画面に収めるときの、表の中身から決まる下限（段）。横棒は棒が全部見える高さより低くしない
 /// （収めるために項目を隠さない。推移など描き縮めるだけの物から低くする）。
-pub fn fit_floor(stats: &[ColumnStat]) -> impl Fn(&Panel) -> u16 + '_ {
+/// keep: 人が今動かした・大きさを変えたパネル。その高さは変えない（伸ばした分を、収めるために黙って戻さない。
+/// 低くするのはほかのパネル。v0.10.0 の 9 回目の評価）。
+pub fn fit_floor(stats: &[ColumnStat], keep: Option<u64>) -> impl Fn(&Panel) -> u16 + '_ {
     // 収めた後の段の高さは下限（FIT_MIN）近くなので、その高さで数える
-    move |p| content_rows(p, stats, crate::layout::FIT_MIN).unwrap_or(0)
+    move |p| if Some(p.id) == keep { u16::MAX } else { content_rows(p, stats, crate::layout::FIT_MIN).unwrap_or(0) }
 }
 
 /// 行の並ぶ見せ方（横棒・クロス集計・スライサー）が、行を全部見せる高さ（段）。ほかは None。
