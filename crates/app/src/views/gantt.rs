@@ -22,6 +22,8 @@ use std::rc::Rc;
 
 /// 1 段の高さ（px）。
 const LEVEL_H: f32 = 18.0;
+/// 詰めたときの 1 段の高さの下限（px。棒が線にならない太さ）。
+const LEVEL_MIN: f32 = 9.0;
 /// 目盛り 1 つの最小の幅（px。これより細かいと、終わりの側から入る分だけ見せる）。
 const UNIT_MIN: f32 = 14.0;
 /// 軸の字の帯の高さ（px）。
@@ -209,7 +211,13 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
                 .map(|l| div().absolute().top_0().bottom_0().left(relative(frac(l))).w(u(2.)).bg(alpha(pal::PICK, 0.8))),
         );
 
-    let row_h = |levels: u16| if dense { DENSE_H } else { levels as f32 * LEVEL_H + 6.0 };
+    let room = body_h - if g.keys.is_empty() || dense { 0.0 } else { 26.0 } - if cut.is_some() { 58.0 } else { 0.0 } - AXIS_H - 22.0 - 24.0;
+    // 段の高さは、行がまるごと入るよう LEVEL_MIN まで詰める（重なった棒の多い行が 1 つで中身を占め、ほかの行が隠れない。
+    // 横棒と同じく、詰めて全部を見せ、それでも入らない分だけ「あと n 行」。v0.11.0）。詰めて字が入らない段では、字は吹き出しに
+    let levels: f32 = g.lanes.iter().map(|l| l.levels as f32).sum::<f32>().max(1.0);
+    let lh = ((room - 6.0 * g.lanes.len() as f32) / levels).clamp(LEVEL_MIN, LEVEL_H);
+    let labels = lh >= 15.0;
+    let row_h = |levels: u16| if dense { DENSE_H } else { levels as f32 * lh + 6.0 };
     let lane_names = div().flex_none().w(u(label_w)).flex().flex_col().children(g.lanes.iter().enumerate().map(|(i, lane)| {
         let name = names[i].clone();
         let picked = lane.key.is_value() && b.is_picked(&group, &name);
@@ -276,8 +284,8 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
                     .left(relative(l))
                     .w(relative((r - l).max(0.0)))
                     .min_w(u(2.))
-                    .top(u(bar.level as f32 * LEVEL_H + 4.))
-                    .h(u(LEVEL_H - 3.))
+                    .top(u(bar.level as f32 * lh + 4.))
+                    .h(u(lh - 3.))
                     .rounded(u(3.))
                     .when(bar.open, |d| d.rounded_r(u(0.)))
                     .bg(if soft {
@@ -290,12 +298,12 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
                     .overflow_hidden()
                     .px(u(4.))
                     .text_size(u(fs::XS))
-                    .line_height(u(LEVEL_H - 3.))
+                    .line_height(u(lh - 3.))
                     .text_color(c(pal::PANE))
                     .whitespace_nowrap()
                     // 入らない字は「…」で切る（途中で黙って切れると、別のロット番号に読める）
                     .text_ellipsis()
-                    .when_some(bar.label.clone().filter(|_| w_px >= LABEL_MIN_PX), |d, t| d.child(t))
+                    .when_some(bar.label.clone().filter(|_| labels && w_px >= LABEL_MIN_PX), |d, t| d.child(t))
                     .tooltip(tip(bar_tip(bar, &names[i], split_word.filter(|_| p.split.is_some()))))
             }))
             .into_any_element()
@@ -306,7 +314,6 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
 
     let mut note = vec![];
     // 行は、まるごと入るだけ見せる（下の端で棒が半分に切れない）。入らない行は「あと n 行を見る」で伸ばす
-    let room = body_h - if g.keys.is_empty() || dense { 0.0 } else { 26.0 } - if cut.is_some() { 58.0 } else { 0.0 } - AXIS_H - 22.0 - 24.0;
     let heights: Vec<f32> = g.lanes.iter().map(|l| row_h(l.levels)).collect();
     let (mut shown_h, mut shown) = (0.0, 0);
     for h in &heights {
