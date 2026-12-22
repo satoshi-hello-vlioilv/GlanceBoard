@@ -166,6 +166,14 @@ impl MainView {
         let depth = layout::depth(&settled);
         let fit = (!b.scroll).then(|| layout::fit_row(avail, depth)).flatten();
         self.fit_failed = !b.scroll && fit.is_none() && avail > 0.0;
+        // 中身の決まったパネルは、中身より大きく伸ばさない（少ないページで、横棒の下が空白だらけにならない）
+        let fit = fit.map(|row| {
+            let st = state(cx).read(cx);
+            let stats = st.data.as_ref().map(|d| d.stats.as_slice()).unwrap_or_default();
+            let on_page = b.panels.iter().zip(b.rects()).filter(|(p, _)| p.page == b.page);
+            // 1.5 倍までは画面を埋めるのを先にする（ふだんのボードは今まで通り下まで埋まる）
+            row.min(gb_core::suggest::stretch_cap(on_page, stats).max(ROW_PX * 1.5))
+        });
         self.row_px = fit.unwrap_or(ROW_PX);
         // 収まらなければ、パネルを低くして収める（収める型なのに溢れるのを、使う人に任せない）。同じ形・同じ大きさでは 1 度だけ
         if self.fit_failed {
@@ -212,7 +220,8 @@ impl MainView {
                 return all;
             }
             let stats = state(cx).read(cx).data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
-            b.squeezed(all, b.page, cap as u16, gb_core::suggest::fit_floor(&stats))
+            let keep = self.live.as_ref().map(|l| l.id);
+            b.squeezed(all, b.page, cap as u16, gb_core::suggest::fit_floor(&stats, keep))
         };
         let rects = match (&self.live, &col) {
             (Some(l), _) => fit_preview(b.preview(l.id, l.target), cx),
@@ -254,6 +263,13 @@ impl MainView {
                 .pb(u(panel::GAP))
         };
         let empty = shown.is_empty().then(|| empty_page(b));
+        // 1 画面に収める型で、パネルが少なく下が大きく空いたら、その空きを「足せる所」として見せる
+        // （伸ばして埋めると中身の下が空白だらけになる。空きのまま黙ると、何をすればよいか分からない。v0.11.0）
+        let room = {
+            let depth = gb_core::layout::depth(&shown.iter().map(|(_, r)| *r).collect::<Vec<_>>());
+            let left = self.grid_h.get() - 2.0 * PAD - depth as f32 * row_px - panel::GAP;
+            (!b.scroll && !shown.is_empty() && live.is_none() && col.is_none() && left >= 140.0).then(|| room_hint(left))
+        };
         let st = state(cx).read(cx);
         let stats = st.data.as_ref().map(|d| d.stats.clone()).unwrap_or_default();
         let pans = st.pans.clone();
@@ -402,12 +418,9 @@ impl MainView {
                     .relative()
                     .child(measure)
                     .child(
-                        div()
-                            .id("grid")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.grid_scroll)
-                            .child(div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area)),
+                        div().id("grid").size_full().overflow_y_scroll().track_scroll(&self.grid_scroll).child(
+                            div().pl(u(PAD)).pr(u(PAD - panel::GAP)).pt(u(PAD)).pb(u(PAD)).children(empty).child(area).children(room),
+                        ),
                     )
                     .child(shade),
             )
@@ -483,6 +496,26 @@ fn drop_slots(p: &Panel, s: &gb_core::profile::ColumnStat, hovered: bool) -> imp
         .text_ellipsis()
         .child(format!("「{}」へ", p.title()));
     frame.flex().flex_col().p(u(5.)).bg(c(pal::PANE)).border_2().border_color(c(pal::ACC)).child(head).children(zones)
+}
+
+/// パネルの少ないページで、下の空き（引いて落とす・足すと埋まる所）。
+fn room_hint(h: f32) -> impl IntoElement {
+    div()
+        .h(u(h))
+        .mt(u(panel::GAP))
+        .mr(u(panel::GAP))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(u(10.))
+        .rounded(u(12.))
+        .border_1()
+        .border_dashed()
+        .border_color(c(pal::LINE))
+        .child(icon(Ico::Plus, 18.).text_color(c(pal::FAINT)))
+        .child(div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child("空いています。左の列をここへ引くと、その列のパネルができます"))
+        .child(btn("room-add", "＋ パネルを足す").on_click(|_, _, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx))))
 }
 
 /// 空のページの手がかり（何をすればパネルが並ぶか）。

@@ -19,8 +19,8 @@ pub mod splash;
 pub mod welcome;
 
 use crate::state::{AppState, Data, Note, state};
-use crate::theme::{alpha, c, fs, pal, u};
-use crate::widgets::{Ico, Tone, btn, btn_icon, btn_primary, btn_quiet, chip, heading, icon, kind_mark, labeled, seg, seg_btn, tip};
+use crate::theme::{Nums, alpha, c, fs, pal, u};
+use crate::widgets::{self, Choice, Ico, Tone, btn, btn_icon, btn_primary, btn_quiet, chip, heading, icon, kind_mark, labeled, tip};
 use gb_core::board::{Board, Period};
 use gb_core::eval::BoardOut;
 use gb_core::profile::ColumnStat;
@@ -239,6 +239,8 @@ pub struct MainView {
     /// ページの窓と、その名前の欄
     page_menu: Option<pages::PageMenu>,
     page_title: Entity<InputState>,
+    /// 期間を範囲で選ぶ暦（期間の窓の右）
+    period_cal: Entity<gpui_component::calendar::CalendarState>,
     find: Entity<InputState>,
     lo: Entity<InputState>,
     hi: Entity<InputState>,
@@ -300,6 +302,23 @@ impl MainView {
             _ => {}
         })
         .detach();
+        // 期間の暦: 始めの日と終わりの日を押すと、その範囲（終わりの日を含む）を期間にする
+        let period_cal = cx.new(|cx| {
+            let mut st = gpui_component::calendar::CalendarState::new(window, cx);
+            st.set_date(gpui_component::calendar::Date::Range(None, None), window, cx);
+            st
+        });
+        cx.subscribe(&period_cal, |_: &mut MainView, _, e: &gpui_component::calendar::CalendarEvent, cx| {
+            let gpui_component::calendar::CalendarEvent::Selected(gpui_component::calendar::Date::Range(Some(a), Some(z))) = e else {
+                return;
+            };
+            let day = |d: &jiff::civil::Date| gb_core::time::parse(&d.to_string());
+            if let (Some(from), Some(last)) = (day(a), day(z)) {
+                let p = Period::Range { from, to: last + gb_core::time::DAY };
+                state(cx).update(cx, |s, cx| s.set_period(p, cx));
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         MainView {
@@ -326,6 +345,7 @@ impl MainView {
             linker: None,
             page_menu: None,
             page_title,
+            period_cal,
             find,
             lo,
             hi,
@@ -385,11 +405,10 @@ impl MainView {
         } else if computing {
             div().text_color(c(pal::ACC)).child("数えています…")
         } else {
-            div().text_color(c(pal::FAINT)).child(format!(
-                "{} 行 · {} に読み込み",
-                grouped(d.table.rows),
-                gb_core::time::format(d.at).split(' ').nth(1).unwrap_or_default()
-            ))
+            // 行の数は期間の帯（「n / 全 行」）だけで言う（同じ数を 2 か所に出さない。v0.11.0）
+            div()
+                .text_color(c(pal::FAINT))
+                .child(format!("{} に読み込み", gb_core::time::format(d.at).split(' ').nth(1).unwrap_or_default()))
         };
         // 読み込み・数え直しの間は、帯の下の端に細い進み具合の線を流す（字だけでは、離れた所から動いていると気づけない）
         let working = busy.is_some() || computing;
@@ -487,23 +506,83 @@ impl MainView {
     }
 
     fn filterbar(&self, b: &Board, out: Option<&BoardOut>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let periods = seg().children(Period::PRESETS.iter().enumerate().map(|(i, p)| {
+        // 期間は 1 つの欄（Web の画面の「直近 30 日 ▾」と同じ形）。選んでいる期間と日付の範囲を 1 か所で読み、
+        // 押すと選べる期間の一覧（帯に札を 5 つ並べない。v0.11.0）
+        let when = out.map(|o| match o.range {
+            Some((a, z)) => gb_core::time::date_span(a, z - 1),
+            None => "全部の行".into(),
+        });
+        let column = b.time_column.clone().unwrap_or_else(|| "日時の列なし".into());
+        let pick = |label: String, p: &Period| {
             let p2 = p.clone();
-            seg_btn(("period", i), p.label(), &b.period == p).on_click(move |_, _, cx| {
+            Choice::new(label, &b.period == p, move |_, cx| {
                 let p = p2.clone();
                 state(cx).update(cx, |s, cx| s.set_period(p, cx))
             })
-        }));
-        let range =
-            out.map(|o| {
-                let when = match o.range {
-                    Some((a, z)) => gb_core::time::date_span(a, z - 1),
-                    None => "全部の行".into(),
-                };
-                div().flex().items_baseline().gap(u(8.)).child(div().text_size(u(fs::MD)).text_color(c(pal::TXT)).child(when)).child(
-                    div().text_size(u(fs::SM)).text_color(c(pal::SUB)).child(format!("{} / {} 行", grouped(o.rows), grouped(o.total))),
+        };
+        // 決まった長さ・暦の区切り（今週・先月など）・右に範囲の暦（v0.11.0 の 11 回目の評価: 期間を自由に選べない）
+        let calendar = Period::calendar(out.and_then(|o| o.latest));
+        let mut choices: Vec<Choice> = vec![Choice::heading("最新の日から")];
+        choices.extend(Period::PRESETS.iter().map(|p| pick(p.label(), p)));
+        if !calendar.is_empty() {
+            choices.push(Choice::heading("暦で"));
+            choices.extend(calendar.iter().map(|(name, p)| pick(name.to_string(), p).note(p.label())));
+        }
+        let cal = self.period_cal.clone();
+        let side: widgets::Side = std::rc::Rc::new(move |_, _| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(u(6.))
+                .child(
+                    div()
+                        .px(u(4.))
+                        .pt(u(2.))
+                        .text_size(u(fs::XS))
+                        .text_color(c(pal::FAINT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("範囲を選ぶ"),
                 )
-            });
+                .child(gpui_component::calendar::Calendar::new(&cal).first_day_of_week(jiff::civil::Weekday::Monday))
+                .child(div().px(u(4.)).text_size(u(fs::XS)).text_color(c(pal::SUB)).child("始めの日と終わりの日を押す"))
+                .into_any_element()
+        });
+        // 暦の区切り（今週・先月）は名前で、自分で選んだ範囲は「範囲」と呼ぶ（日付は横に出る）
+        let period_label = if Period::PRESETS.contains(&b.period) {
+            b.period.label()
+        } else {
+            calendar.iter().find(|(_, p)| p == &b.period).map_or("範囲".into(), |(n, _)| n.to_string())
+        };
+        let periods = widgets::menu_with(
+            "period".into(),
+            widgets::Trigger::new(
+                div()
+                    .id("period-btn")
+                    .flex()
+                    .items_center()
+                    .gap(u(8.))
+                    .h(u(34.))
+                    .px(u(12.))
+                    .rounded(u(8.))
+                    .border_1()
+                    .border_color(c(pal::LINE))
+                    .bg(c(pal::PANE))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(c(pal::ACC_LINE)))
+                    .child(icon(Ico::Calendar, 15.).text_color(c(pal::ACC)))
+                    .child(div().text_size(u(fs::MD)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal::TXT)).child(period_label))
+                    .when(!self.narrow, |d| {
+                        d.children(when.clone().map(|w| div().text_size(u(fs::MD)).text_color(c(pal::SUB)).nums().child(w)))
+                    })
+                    .child(icon(Ico::Down, 15.).text_color(c(pal::FAINT))),
+            )
+            .tip(format!("見る期間を選ぶ（期間は「{column}」の日時で数えます。左の欄の日時の列で替えられます）")),
+            choices,
+            Some(side),
+        );
+        let range = out.map(|o| {
+            div().text_size(u(fs::SM)).text_color(c(pal::SUB)).nums().child(format!("{} / {} 行", grouped(o.rows), grouped(o.total)))
+        });
         let chips = b.slicers.iter().enumerate().map(|(i, f)| {
             chip(
                 ("slicer", i),
@@ -535,17 +614,6 @@ impl MainView {
             .bg(c(pal::PANE))
             .border_b_1()
             .border_color(c(pal::LINE))
-            .child({
-                let column = b.time_column.clone().unwrap_or_else(|| "日時の列なし".into());
-                // 狭い窓では「期間」だけにして、どの日時の列で数えるかは吹き出しで（帯を 2 段にしない）
-                div()
-                    .id("period-label")
-                    .text_size(u(fs::SM))
-                    .text_color(c(pal::SUB))
-                    .whitespace_nowrap()
-                    .tooltip(tip(format!("期間は「{column}」の日時で数えます（左の欄の日時の列で替えられます）")))
-                    .child(if self.narrow { "期間".to_string() } else { format!("期間（{column}）") })
-            })
             .child(if b.time_column.is_some() { periods.into_any_element() } else { div().into_any_element() })
             .children(range)
             .child(div().w(px(1.)).h(u(22.)).bg(c(pal::LINE)))
@@ -581,20 +649,30 @@ impl MainView {
             let add_name = s.name.clone();
             let filter_name = s.name.clone();
             let open = self.col_open == Some(i);
-            let axis = (s.kind == Kind::Time).then(|| {
-                if is_axis {
-                    chip(("axis", i), "基準の日時", Tone::Ok).tooltip(tip("期間と推移は、この列の日時で数えます"))
-                } else {
-                    let n = name.clone();
-                    chip(("axis", i), "基準の日時にする", Tone::Plain)
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(c(pal::ACC)))
-                        .tooltip(tip("期間と推移を、この列の日時で数える"))
-                        .on_click(move |_, _, cx| {
-                            let n = n.clone();
-                            state(cx).update(cx, |s, cx| s.edit(cx, |b| b.time_column = Some(n)))
-                        })
-                }
+            // 期間を数える日時の列は、名前の横の小さな札で（行の下に札を並べると、列の一覧が縦に長くなる。v0.11.0）。
+            // ほかの日時の列を基準にするのは、行を押して出る操作から
+            let axis = is_axis.then(|| {
+                div()
+                    .id(("axis", i))
+                    .flex_none()
+                    .px(u(6.))
+                    .rounded_full()
+                    .bg(c(pal::OK_SOFT))
+                    .text_size(u(fs::XS))
+                    .text_color(c(pal::OK))
+                    .child("基準")
+                    .tooltip(tip("期間と推移は、この列の日時で数えます"))
+            });
+            let make_axis = (s.kind == Kind::Time && !is_axis).then(|| {
+                let n = name.clone();
+                btn(("col-axis", i), labeled(Ico::Calendar, "基準の日時にする", pal::SUB))
+                    .text_size(u(fs::SM))
+                    .tooltip(tip("期間と推移を、この列の日時で数える"))
+                    .on_click(cx.listener(move |me, _, _, cx| {
+                        me.col_open = None;
+                        let n = n.clone();
+                        state(cx).update(cx, |s, cx| s.edit(cx, |b| b.time_column = Some(n)))
+                    }))
             });
             div()
                 .id(("col", i))
@@ -636,7 +714,24 @@ impl MainView {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_size(u(fs::MD)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(s.name.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(6.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(u(fs::MD))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .child(s.name.clone()),
+                                )
+                                .children(axis),
+                        )
                         .child(
                             div()
                                 .text_size(u(fs::XS))
@@ -646,7 +741,6 @@ impl MainView {
                                 .text_ellipsis()
                                 .child(column_note(s)),
                         )
-                        .children(axis.map(|a| div().pt(u(4.)).child(a)))
                         .children(open.then(|| {
                             let add = s.name.clone();
                             let filter = s.name.clone();
@@ -676,6 +770,7 @@ impl MainView {
                                             me.open_picker_at(Some(filter.clone()), Some(e.position()), cx)
                                         })),
                                 )
+                                .children(make_axis)
                                 .child(
                                     div()
                                         .w_full()
@@ -1064,6 +1159,17 @@ impl Render for MainView {
             let s = state(cx).read(cx);
             (s.data.clone(), s.board.clone(), s.out.clone(), s.editing, s.computing, s.busy.clone(), s.note.clone())
         };
+        // 暦は、今見ている範囲を印にして開く（ほかで期間を替えたら、暦もそれに合わせる）
+        let day = |ms: i64| gb_core::time::to_naive(ms).format("%Y-%m-%d").to_string().parse::<jiff::civil::Date>().ok();
+        let want = match out.as_ref().and_then(|o| o.range) {
+            Some((a, z)) => gpui_component::calendar::Date::Range(day(a), day(z - 1)),
+            None => gpui_component::calendar::Date::Range(None, None),
+        };
+        // 始めの日だけ押した途中（終わりの日を待っている）は、そのままにする
+        let now = self.period_cal.read(cx).date();
+        if now != want && !matches!(now, gpui_component::calendar::Date::Range(Some(_), None)) {
+            self.period_cal.update(cx, |c, cx| c.set_date(want, window, cx));
+        }
         let root = div()
             .id("main")
             .key_context(CONTEXT)

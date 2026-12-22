@@ -217,8 +217,9 @@ fn is_partial(i: usize, n: usize, partial: bool) -> bool {
 pub(super) fn paint_columns(b: Bounds<Pixels>, lines: &[(Vec<Option<f64>>, gpui::Hsla)], top: f64, partial: bool, window: &mut Window) {
     let n = lines.first().map_or(0, |l| l.0.len());
     let slot = f32::from(b.size.width) / n as f32;
-    let w = (slot * 0.68).clamp(1.0, 48.0);
-    let r = px((w / 6.0).min(3.0));
+    // 棒は区切りの 6 割の幅で、頭を丸める（間が広いほど 1 本ずつ読め、軽く見える）
+    let w = (slot * 0.6).clamp(1.0, 44.0);
+    let r = px((w * 0.3).min(5.0));
     let scale = f32::from(b.size.height) / top as f32;
     for i in 0..n {
         let soft = is_partial(i, n, partial);
@@ -284,18 +285,22 @@ pub(super) fn paint_line(
             area.line_to(at(b, fx(*run.last().unwrap()), 0.0));
             area.close();
             if let Ok(p) = area.build() {
-                window.paint_path(p, gpui::Hsla { a: ink.a * 0.10, ..ink });
+                // 上ほど濃く、下へ消えていく塗り（線の下の量が分かり、面が重く見えない）
+                let top = gpui::Hsla { a: ink.a * 0.22, ..ink };
+                let bottom = gpui::Hsla { a: 0.0, ..ink };
+                window.paint_path(p, gpui::linear_gradient(180., gpui::linear_color_stop(top, 0.), gpui::linear_color_stop(bottom, 1.)));
             }
         }
         // 決まった所までは濃く、途中の区切りへ向かう最後の 1 本は淡く
         let cut = if partial && run.last() == Some(&(n - 1)) { run.len() - 1 } else { run.len() };
-        stroke(&run[..cut].iter().map(|&i| at(b, fx(i), fy(y(i)))).collect::<Vec<_>>(), px(2.), ink, window);
+        stroke(&run[..cut].iter().map(|&i| at(b, fx(i), fy(y(i)))).collect::<Vec<_>>(), px(2.25), ink, window);
         if cut < run.len() {
             stroke(&[at(b, fx(n - 2), fy(y(n - 2))), at(b, fx(n - 1), fy(y(n - 1)))], px(2.), faint, window);
         }
     }
-    if n <= 40 {
-        for (i, v) in vals.iter().enumerate() {
+    // 点の印は最後の値だけ（全部に付けると線より目立つ。どの点の値も、指を乗せれば出る）
+    {
+        for (i, v) in vals.iter().enumerate().skip(n.saturating_sub(1)) {
             let Some(v) = *v else { continue };
             let q = at(b, fx(i), fy(v));
             let ink = if is_partial(i, n, partial) { faint } else { ink };
@@ -325,7 +330,7 @@ fn stroke(pts: &[gpui::Point<Pixels>], width: Pixels, color: gpui::Hsla, window:
 }
 
 /// 小さな推移（数字の横。最後の点に印）。最後の点が途中までなら、そこへの線と印を淡く・中を白くする。
-pub fn spark(values: Vec<f64>, partial: bool) -> impl IntoElement {
+pub fn spark(values: Vec<f64>, partial: bool, ink: u32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |b, _, window, _| {
@@ -338,17 +343,17 @@ pub fn spark(values: Vec<f64>, partial: bool) -> impl IntoElement {
             let pt = |i: usize, v: f64| at(b, i as f32 / (n - 1) as f32, 0.1 + 0.8 * ((v - lo) / span) as f32);
             let partial = partial && n > 2;
             let solid = if partial { n - 1 } else { n };
-            stroke(&(0..solid).map(|i| pt(i, values[i])).collect::<Vec<_>>(), px(1.5), alpha(pal::DATA, 0.85), window);
+            stroke(&(0..solid).map(|i| pt(i, values[i])).collect::<Vec<_>>(), px(1.5), alpha(ink, 0.85), window);
             if partial {
-                stroke(&[pt(n - 2, values[n - 2]), pt(n - 1, values[n - 1])], px(1.5), alpha(pal::DATA, 0.3), window);
+                stroke(&[pt(n - 2, values[n - 2]), pt(n - 1, values[n - 1])], px(1.5), alpha(ink, 0.3), window);
             }
             let q = pt(n - 1, values[n - 1]);
             let dot = gpui::fill(
                 Bounds::new(point(q.x - px(3.), q.y - px(3.)), gpui::size(px(6.), px(6.))),
-                c(if partial { pal::PANE } else { pal::DATA }),
+                c(if partial { pal::PANE } else { ink }),
             )
             .corner_radii(px(3.));
-            window.paint_quad(if partial { dot.border_widths(px(1.5)).border_color(alpha(pal::DATA, 0.5)) } else { dot });
+            window.paint_quad(if partial { dot.border_widths(px(1.5)).border_color(alpha(ink, 0.5)) } else { dot });
         },
     )
     .size_full()

@@ -89,11 +89,17 @@ impl MainView {
                     }
                 })
         });
+        // 左の絞り込み（どの行を数えるか）と、ここ（ボードをどう並べて見るか）は役目が違うので、
+        // 線と小さな見出しで区切って別の組に見せる（v0.11.0 の評価: 帯の中で役目が混ざって見える）
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(u(8.))
+            .pl(u(12.))
+            .border_l_1()
+            .border_color(c(pal::LINE))
+            .when(!self.narrow && !moving, |d| d.child(div().text_size(u(fs::XS)).text_color(c(pal::FAINT)).child("ボードの見せ方")))
             .when(moving, |d| d.child(div().text_size(u(fs::SM)).text_color(c(pal::ACC)).child("札へ落とすと、そのページへ移ります")))
             .child(seg().children(tabs))
             .child(
@@ -190,20 +196,32 @@ impl MainView {
 fn fit_switch(scroll: bool, failed: bool, compact: bool) -> impl IntoElement {
     let set = |v: bool| move |_: &ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| state(cx).update(cx, |s, cx| s.set_scroll(v, cx));
     let over = failed && !scroll;
-    // 収まらないことは、切り替えの字を替えずに、横の小さな知らせで言う（押せる物と、今の様子を見分けられるように）
+    // 収まらないことは、切り替えの字を替えずに、横の小さな知らせで言う（押せる物と、今の様子を見分けられるように）。
+    // 知らせは仕組みではなく次の手を言い、押せばその手になる（下へ積むへ切り替える。v0.11.0）。狭い窓でも字を残す
     let status = over.then(|| {
         div()
             .id("fit-over")
             .flex()
+            .flex_none()
             .items_center()
-            .gap(u(4.))
+            .gap(u(5.))
+            .h(u(26.))
+            .px(u(10.))
+            .rounded_full()
+            .bg(c(pal::PICK_SOFT))
+            .border_1()
+            .border_color(c(pal::PICK_SOFT))
             .text_size(u(fs::SM))
             .text_color(c(pal::PICK_INK))
+            .cursor_pointer()
+            .hover(|s| s.border_color(c(pal::PICK)))
             .child(icon(Ico::Warn, 13.).text_color(c(pal::PICK)))
-            .when(!compact, |d| d.child("下へ続く"))
+            .child(if compact { "入りきらない" } else { "入りきらない分は下へ" })
+            .when(!compact, |d| d.child(div().text_color(c(pal::PICK)).child("·")).child(div().font_weight(FontWeight::SEMIBOLD).child("下へ積むにする")))
             .tooltip(tip(
-                "パネルが多く、読める高さでは 1 画面に入らないので、入らない分は下へ続けています（パネルを減らすか、ページに分けると収まります）",
+                "パネルが多く、読める高さでは 1 画面に入りません。押すと「下へ積む」に切り替えます（パネルを減らすか、ページに分けても収まります）",
             ))
+            .on_click(set(true))
     });
     div().flex().items_center().gap(u(8.)).children(status).child(
         seg()

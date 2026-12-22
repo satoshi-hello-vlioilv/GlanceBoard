@@ -26,6 +26,8 @@ gb_core = { package = "glanceboard-core", path = "../core" }
 # GPUI（Zed の GPU 描画の画面の仕組み。crates.io の写し gpui-pre）と、その上の部品集（入力欄〈日本語の IME〉など）
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-component = "=0.13.0"
+# 暦（期間を範囲で選ぶ窓）の日付の型。gpui-component の暦が使う物と同じ版
+jiff = "1"
 gpui-kit-assets = { version = "=0.13.0", default-features = false, features = ["gpui-pre"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11"] }
 

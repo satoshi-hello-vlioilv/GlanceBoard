@@ -186,9 +186,11 @@ fn fit_bars(b: &mut Board, stats: &[ColumnStat]) {
 
 /// 1 画面に収めるときの、表の中身から決まる下限（段）。横棒は棒が全部見える高さより低くしない
 /// （収めるために項目を隠さない。推移など描き縮めるだけの物から低くする）。
-pub fn fit_floor(stats: &[ColumnStat]) -> impl Fn(&Panel) -> u16 + '_ {
+/// keep: 人が今動かした・大きさを変えたパネル。その高さは変えない（伸ばした分を、収めるために黙って戻さない。
+/// 低くするのはほかのパネル。v0.10.0 の 9 回目の評価）。
+pub fn fit_floor(stats: &[ColumnStat], keep: Option<u64>) -> impl Fn(&Panel) -> u16 + '_ {
     // 収めた後の段の高さは下限（FIT_MIN）近くなので、その高さで数える
-    move |p| content_rows(p, stats, crate::layout::FIT_MIN).unwrap_or(0)
+    move |p| if Some(p.id) == keep { u16::MAX } else { content_rows(p, stats, crate::layout::FIT_MIN).unwrap_or(0) }
 }
 
 /// 行の並ぶ見せ方（横棒・クロス集計・スライサー）が、行を全部見せる高さ（段）。ほかは None。
@@ -205,6 +207,23 @@ pub fn content_rows(p: &Panel, stats: &[ColumnStat], row_px: f32) -> Option<u16>
     };
     let px = 98.0 + extra + lines as f32 * row;
     Some(((px / row_px).ceil() as u16).max(p.view.min_size().1))
+}
+
+/// 1 画面に収めるとき、段をどこまで高くしてよいか（px）。パネルが少ないページで、中身より大きく伸ばさない
+/// （横棒・クロス集計・スライサーは中身の高さまで、数字は 1.25 倍まで。図はほかの上限 FIT_MAX まで）。
+/// 伸ばしすぎると、中身の下に大きな空きができ、棒が縦長になる（v0.11.0 の評価）。下に残る空きは升の空き（引いて足せる所）として見せる。
+pub fn stretch_cap<'a>(panels: impl Iterator<Item = (&'a Panel, crate::layout::Rect)>, stats: &[ColumnStat]) -> f32 {
+    use crate::layout::{FIT_MAX, ROW_PX};
+    panels
+        .filter_map(|(p, r)| {
+            let px = match p.view {
+                View::Kpi => p.view.min_size().1 as f32 * ROW_PX * 1.25,
+                _ => content_rows(p, stats, 1.0)? as f32,
+            };
+            Some(px / r.h.max(1) as f32)
+        })
+        .fold(FIT_MAX, f32::min)
+        .max(ROW_PX)
 }
 
 /// 横棒のパネルが、棒の本数（＋「ほか」）をちょうど見せる高さ（段）。項目の列の種類の数が分からなければ None。

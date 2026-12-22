@@ -5,6 +5,7 @@
 //! 大きさは 2160×1440・表示倍率 125% の PC と同じ（1728×1152 の論理 px を 1.25 倍で描く）。
 //! 見本のデータは作り物（gb_core::sample）。場面ごとに新しい覚えの置き場で撮る。
 
+use gb_core::layout::Rect;
 use gb_ui::state::{install, state};
 use gb_ui::views::splash::Splash;
 use gpui::{AppContext, HeadlessAppContext, Window, px, size};
@@ -243,9 +244,9 @@ fn click_at(window: &mut gpui::Window, cx: &mut gpui::App, at: (f32, f32)) {
 }
 
 /// 左の欄の「合金」の行（1728×1152 の見本のボード）。
-const ALLOY_ROW: (f32, f32) = (86.0, 492.0);
+const ALLOY_ROW: (f32, f32) = (86.0, 427.0);
 /// 左の欄の「良品」の行。
-const GOOD_ROW: (f32, f32) = (86.0, 776.0);
+const GOOD_ROW: (f32, f32) = (86.0, 710.0);
 
 /// 複合グラフ: 件数の推移を、合金で積み上げた棒と良品の割合の線（右の目盛り）にして、幅いっぱいに広げる。
 fn combo(cx: &mut gpui::App, edit: bool) {
@@ -436,6 +437,23 @@ fn scenes() -> Vec<Scene> {
         ("gantthour", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Hour), false))),
         ("ganttback", true, Some(|_, cx| gantt_back(cx))),
         // 「＋ パネルを足す」を押した後（足したパネルまで送り、組む欄を開く）
+        // 横棒（設備ごとの件数）を同じ帯の左の端へ落とした後（帯の中で並べ替わり、ほかの帯は動かない。v0.11.0）
+        ("movebar", true, Some(|_, cx| drop_panel(cx, "設備ごとの件数", |r, _| Rect { x: 0, ..r }))),
+        // 数字のパネル（件数）を、推移の帯へ落とした後（帯に入りきらないので、帯の上に段を差し込む。v0.11.0）
+        ("kpidrop", true, Some(|_, cx| drop_panel(cx, "件数", |r, b| Rect { x: 4, y: b, ..r }))),
+        // 期間の窓（決まった期間・暦の区切り・範囲の暦。v0.11.0）
+        ("period", true, Some(|window, cx| click_at(window, cx, (147.0, 81.0)))),
+        // 暦の区切り「先月」を選んだ後
+        (
+            "lastmonth",
+            true,
+            Some(|_, cx| {
+                let latest = state(cx).read(cx).out.as_ref().and_then(|o| o.latest);
+                if let Some((_, p)) = gb_core::board::Period::calendar(latest).into_iter().nth(3) {
+                    state(cx).update(cx, |s, cx| s.set_period(p, cx));
+                }
+            }),
+        ),
         ("addpanel", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx)))),
         // 分布: 合金ごとの横棒を、板厚の分布にする（組む欄を開く）
         ("hist", true, Some(|_, cx| hist(cx))),
@@ -523,5 +541,18 @@ fn main() {
     let _ = std::fs::remove_dir_all(&work);
     if failed > 0 {
         std::process::exit(1);
+    }
+}
+
+/// 見出しが title のパネルを、to（今の置き場所と、2 つ目の帯の上の段）で決めた所へ落とす（落としたときと同じ道）。
+fn drop_panel(cx: &mut gpui::App, title: &str, to: fn(Rect, u16) -> Rect) {
+    let found = state(cx).read(cx).board.as_ref().and_then(|b| {
+        let rects = b.rects();
+        let band = rects.iter().map(|r| r.y).filter(|&y| y > 0).min()?;
+        let i = b.panels.iter().position(|p| p.title() == title)?;
+        Some((b.panels[i].id, to(rects[i], band)))
+    });
+    if let Some((id, at)) = found {
+        state(cx).update(cx, |s, cx| s.place_panel(id, at, cx));
     }
 }

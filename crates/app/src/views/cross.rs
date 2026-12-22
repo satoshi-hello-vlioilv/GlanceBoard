@@ -87,6 +87,23 @@ pub fn legend(p: &Panel, keys: &[Key], inks: &[u32], bucket: Option<gb_core::tim
     }))
 }
 
+/// 凡例の高さ（px）。幅 width に並べて、折り返す行の数で決める（狭いパネルで凡例が 2 行になると、
+/// その分だけ中身の行が入らなくなる。1 行と決めて数えると、最後の行が切れていた。v0.10.0 の 9 回目の評価）。
+pub fn legend_h(keys: &[Key], bucket: Option<gb_core::time::Bucket>, width: f32) -> f32 {
+    let (mut lines, mut x) = (1.0f32, 0.0f32);
+    for k in keys {
+        let text = k.text(bucket);
+        let w = text.chars().map(|ch| if ch.is_ascii() { 0.62 } else { 1.0 }).sum::<f32>() * fs::XS + 10.0 + 5.0 + 6.0;
+        if x > 0.0 && x + 12.0 + w > width {
+            lines += 1.0;
+            x = w;
+        } else {
+            x += if x > 0.0 { 12.0 } else { 0.0 } + w;
+        }
+    }
+    lines * 18.0 + (lines - 1.0) * 2.0 + 8.0
+}
+
 /// 1 行の中身の説明（指を乗せたとき）。
 fn breakdown(head: String, x: &Cross, r: usize, ratio: bool, unit: &str) -> String {
     let mut t = head;
@@ -100,7 +117,8 @@ fn breakdown(head: String, x: &Cross, r: usize, ratio: bool, unit: &str) -> Stri
 
 /// 色分けの横棒（積み上げ）。行を押すと項目の値で絞る。
 /// body_h・panel_h: 中身とパネルの高さ（px）。行は、ふつうの横棒と同じく、詰めて全部を見せ、入らなければ「あと n 本を見る」。
-pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board, body_h: f32, panel_h: f32) -> AnyElement {
+pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool, b: &Board, body_h: f32, size: (f32, f32)) -> AnyElement {
+    let (width, panel_h) = (size.0 - 34.0, size.1);
     if x.rows.is_empty() {
         return charts::empty("この期間にはデータがありません").into_any_element();
     }
@@ -110,8 +128,9 @@ pub fn stacked_bars(p: &Panel, x: &Cross, order: &[(String, usize)], ratio: bool
     let max = x.row_total.iter().flatten().cloned().fold(0.0f64, f64::max).max(1e-9);
     let names: Vec<String> = x.rows.iter().map(|k| k.text(None)).collect();
     let label_w = label_width(&names);
-    // 凡例の 1 行（約 26px）を除いた高さに入れる
-    let rows = super::panel::Rows::fit(names.len(), body_h - 26.0, super::panel::BAR_ROW, super::panel::BAR_ROW_MIN);
+    // 凡例（折り返した行の数ぶん）を除いた高さに入れる
+    let rows =
+        super::panel::Rows::fit(names.len(), body_h - legend_h(&x.cols, x.bucket, width), super::panel::BAR_ROW, super::panel::BAR_ROW_MIN);
     let rh = rows.h;
     let mut list = div().flex().flex_col().gap(u(1.));
     for (r, k) in x.rows.iter().enumerate() {
@@ -394,5 +413,15 @@ mod tests {
         assert_eq!(heat(0.0, 10.0), 0.0);
         assert!(heat(1.0, 10.0) < heat(5.0, 10.0));
         assert!(heat(10.0, 10.0) > 0.5 && heat(10.0, 10.0) <= 0.8);
+    }
+
+    /// 凡例は、狭いと折り返した行の数だけ高くなる（その分だけ中身の行を減らして数える）。
+    #[test]
+    fn legend_grows_when_it_wraps() {
+        let keys: Vec<Key> = ["A1100", "A1050", "A8079", "A5052", "A3004"].iter().map(|k| Key::Text((*k).into())).collect();
+        let wide = legend_h(&keys, None, 1200.0);
+        let narrow = legend_h(&keys, None, 180.0);
+        assert_eq!(wide, 26.0, "1 行なら 26px");
+        assert!(narrow >= wide + 40.0, "{narrow}");
     }
 }

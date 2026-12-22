@@ -36,6 +36,10 @@ pub mod pal {
     /// 色分けの色（6 つまで。藍から始め、寒色と暖色を交互に並べて隣どうしを見分けやすく。
     /// 琥珀〈絞っている印〉と赤〈直してほしい〉は使わない。白の上で 4:1 以上）
     pub const SERIES: [u32; 6] = [DATA, 0xc2417f, 0x0f8b84, 0x9a6232, 0x2b7bbf, 0x5a8a1e];
+    /// 数える物の色（色分けしない棒・線・小さな推移）。行の数は藍、列の値（重量・割合など）は列ごとに決まった色。
+    /// 同じ物はどのパネルでも同じ色になる（色が意味を持つ: 「藍は件数、青緑は重量」と覚えられる）。v0.11.0 の 11 回目の評価
+    /// （どのグラフも藍 1 色で単調）。琥珀・赤・緑（状態の色）は使わない。白の上で 4:1 以上
+    pub const METRIC: [u32; 4] = [DATA, 0x0e7c86, 0x2f6fb5, 0xb0527c];
     // 「その他」・空白（灰）
     pub const REST: u32 = 0xb7bdc9;
     // 止まった・直してほしい（赤は文字と線だけ）
@@ -171,6 +175,23 @@ pub fn apply(cx: &mut App) {
 /// px の短い書き方（画面のコードで `u(8.)`）。
 pub fn u(v: f32) -> Pixels {
     px(v)
+}
+
+/// 数える物（Measure）の色。行の数は藍。列の値は列の名前から決まる色（同じ列はいつも同じ色）。
+pub fn measure_ink(m: &gb_core::query::Measure) -> u32 {
+    match m.column.as_deref() {
+        None => pal::DATA,
+        Some(col) => {
+            // 名前の字から決める（並びや増減で色が変わらない）
+            let h = col.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+            pal::METRIC[1 + (h as usize % (pal::METRIC.len() - 1))]
+        }
+    }
+}
+
+/// 色を白へ寄せた淡い色（選んでいない棒など）。
+pub fn soft(rgb: u32) -> gpui::Hsla {
+    alpha(rgb, 0.25)
 }
 
 #[cfg(test)]

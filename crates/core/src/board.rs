@@ -46,8 +46,23 @@ impl Period {
             Period::All => "全期間".into(),
             Period::Last { days: 1 } => "最新の日".into(),
             Period::Last { days } => format!("直近 {days} 日"),
-            Period::Range { from, to } => format!("{}〜{}", crate::time::format(*from), crate::time::format(*to - 1)),
+            Period::Range { from, to } => crate::time::date_span(*from, *to - 1),
         }
+    }
+
+    /// 暦の区切りの期間（今週・先週・今月・先月）。データの最新の日を「今」として数える（古いファイルでも中身のある所を指す）。
+    /// 週は月曜から。v0.11.0（Web のダッシュボードと同じく、決まった長さのほかに暦で選べるように）。
+    pub fn calendar(latest: Option<i64>) -> Vec<(&'static str, Period)> {
+        let Some(l) = latest else { return vec![] };
+        let range = |from: i64, to: i64| Period::Range { from, to };
+        let (week, month) = (Bucket::Week.floor(l), Bucket::Month.floor(l));
+        let last_month = Bucket::Month.floor(month - 1);
+        vec![
+            ("今週", range(week, week + 7 * DAY)),
+            ("先週", range(week - 7 * DAY, week)),
+            ("今月", range(month, Bucket::Month.next(month))),
+            ("先月", range(last_month, month)),
+        ]
     }
 
     /// 範囲（from を含み to を含まない）。latest はデータの最新の時刻。全期間は None。
@@ -719,13 +734,17 @@ impl Board {
     /// パネルを target へ動かした（大きさを変えた）ときの、全部の置き場所（落とす前に見せる形）。
     /// 動くのは同じページのパネルだけ。
     pub fn preview(&self, id: u64, target: Rect) -> Vec<Rect> {
+        self.preview_with(id, target, true)
+    }
+
+    fn preview_with(&self, id: u64, target: Rect, bands: bool) -> Vec<Rect> {
         let mut all = self.rects();
         let Some(i) = self.panels.iter().position(|p| p.id == id) else { return all };
         let idx = self.indices(self.panels[i].page);
         let me = idx.iter().position(|&j| j == i).unwrap_or(0);
         let sub: Vec<Rect> = idx.iter().map(|&j| all[j]).collect();
         let mins: Vec<(u8, u16)> = idx.iter().map(|&j| self.panels[j].view.min_size()).collect();
-        let moved = layout::arrange(&sub, &mins, me, target.fit(self.panels[i].view.min_size()));
+        let moved = layout::arrange_with(&sub, &mins, me, target.fit(self.panels[i].view.min_size()), bands);
         for (&j, r) in idx.iter().zip(moved) {
             all[j] = r;
         }
@@ -777,7 +796,10 @@ impl Board {
             p.title = format!("{}（複製）", p.title);
         }
         self.panels.insert(i + 1, p);
-        self.place(new, Rect { y: at.bottom(), ..at });
+        let rects = self.preview_with(new, Rect { y: at.bottom(), ..at }, false);
+        for (p, r) in self.panels.iter_mut().zip(rects) {
+            p.at = Some(r);
+        }
         Some(new)
     }
 
@@ -889,6 +911,13 @@ mod tests {
         assert_eq!(a, parse("2026-09-19").unwrap());
         assert_eq!(z, parse("2026-09-25 14:05").unwrap() + 1, "前の期間の終わりは、最新の時刻の 7 日前（を含む）");
         // 決めた範囲がデータより先まであるときも同じ
+        // 暦の区切り（最新が 10/2 金 14:05 → 今週は 9/28 月から、今月は 10/1 から、先月は 9 月）
+        let cal = Period::calendar(Some(latest));
+        assert_eq!(cal[0].1, Period::Range { from: parse("2026-09-28").unwrap(), to: parse("2026-10-05").unwrap() });
+        assert_eq!(cal[1].1, Period::Range { from: parse("2026-09-21").unwrap(), to: parse("2026-09-28").unwrap() });
+        assert_eq!(cal[2].1, Period::Range { from: parse("2026-10-01").unwrap(), to: parse("2026-11-01").unwrap() });
+        assert_eq!(cal[3].1, Period::Range { from: parse("2026-09-01").unwrap(), to: parse("2026-10-01").unwrap() });
+        assert_eq!(cal[3].1.label(), "2026/09/01〜09/30");
         let r = Period::Range { from: parse("2026-09-30").unwrap(), to: parse("2026-10-05").unwrap() };
         assert_eq!(r.previous(Some(latest)), Some((parse("2026-09-25").unwrap(), parse("2026-09-27 14:05").unwrap() + 1)));
         // データが範囲の後ろまであれば、そのまま同じ長さ

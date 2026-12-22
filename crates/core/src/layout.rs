@@ -45,9 +45,10 @@ impl Rect {
 }
 
 /// 1 画面に収めるときの、段の高さの下限と上限（px）。下限より細かくなるなら収めず、下へ積む（字が読めない高さにしない）。
-/// 上限は「パネルが少ないページでも画面を埋める」ための広い値（収める型で下に空きを残さない）。1 段だけの極端な形だけを抑える
+/// 上限は、パネルが少ないページで図を伸ばしすぎない値（3 倍まで。縦 1000px の棒のような形にしない。v0.11.0）。
+/// 中身の決まったパネル（横棒・数字など）は、さらに suggest::stretch_cap で中身の高さまでに抑える
 pub const FIT_MIN: f32 = 26.0;
-pub const FIT_MAX: f32 = ROW_PX * 8.0;
+pub const FIT_MAX: f32 = ROW_PX * 3.0;
 
 /// 1 画面に収める段の高さ（px）。高さ height の所へ depth 段を入れる。下限より細かくなるなら None（下へ積む）。
 pub fn fit_row(height: f32, depth: u16) -> Option<f32> {
@@ -99,42 +100,106 @@ pub fn compact(rects: &mut [Rect], pinned: Option<usize>) {
 /// mins はパネルごとの最小の幅・高さ（rects と同じ順）。大きさだけを変えたとき（左上が同じ）、横に並んでいた物を
 /// 同じ段の空いた幅へ縮めて残すのに使う。
 pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Vec<Rect> {
+    arrange_with(rects, mins, i, target, true)
+}
+
+/// arrange の本体。bands: 帯の中の並べ替え・段の差し込み（into_band）をするか（人が引いて動かしたとき。
+/// 写しを下に置くときは、すぐ下にそのままの幅で置きたいのでしない）。
+pub fn arrange_with(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect, bands: bool) -> Vec<Rect> {
     let mut v = rects.to_vec();
     let before = v[i];
     v[i] = target;
     if (before.x, before.y) == (target.x, target.y) {
         make_room_beside(&mut v, mins, i, before);
-    } else {
-        swap_into(&mut v, i, before);
+    } else if !swap_into(&mut v, i, before) && bands {
+        into_band(&mut v, mins, i, before);
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
-    // 押された物は、そのまま入る上の空きへ移す。それでも同じ段に残る隙間は、押された物を横へ伸ばして埋める
-    // （押されていない物の大きさは変えない。縦には伸ばさない: 中が空いたパネルになる。影に同じ形を見せるので、結果は読める）
-    lift_into_holes(&mut v, Some(i));
-    // 伸ばしてよいのは、押された物と、動かした物・縮めた物が抜けた段に並んでいた物（抜けた所に穴を残さない。
-    // 縮めたときも同じ: 狭めた分は横の物が使う。v0.10.0 の 8 回目の評価）
-    let vacated = !target.covers(&before);
-    let may: Vec<bool> =
-        (0..v.len()).map(|j| j != i && (v[j] != rects[j] || (vacated && v[j].y < before.bottom() && before.y < v[j].bottom()))).collect();
-    stretch_into_holes(&mut v, |j| may[j], false);
-    // 置いた物の横に、端まで続く細い空きが残るなら、置いた物を端まで伸ばす（端に使えない隙間を残さない）
-    stretch_to_edge(&mut v, i);
-    // 最後に全部を上へ寄せる（落とした後の整え〈Board::settle〉と同じ形にする。影＝結果）
+    let resized = (before.x, before.y) == (target.x, target.y);
+    if resized {
+        // 大きさを変えたとき: 押された物は、そのまま入る上の空きへ移し、残る隙間は押された物と同じ段の物を横へ伸ばして埋める
+        // （広げた後に大きな穴を残さない。v0.11.0 の 12 回目の評価。動かしたときはしない: 動かした後の形が読めるように）
+        lift_into_holes(&mut v, Some(i));
+        let band = |r: &Rect| r.y < before.bottom() && before.y < r.bottom();
+        let may: Vec<bool> = (0..v.len()).map(|j| j != i && (v[j] != rects[j] || band(&v[j]))).collect();
+        stretch_into_holes(&mut v, |j| may[j], false);
+    } else if !target.covers(&before) {
+        // よそへ動かしたとき: 元の段に並んでいた物が、抜けた幅を横へ使う（その段の中だけ。段に穴を残さない）
+        let band = |r: &Rect| r.y < before.bottom() && before.y < r.bottom();
+        let may: Vec<bool> = (0..v.len()).map(|j| j != i && band(&rects[j]) && v[j].y == rects[j].y).collect();
+        stretch_into_holes(&mut v, |j| may[j], false);
+    }
     compact(&mut v, None);
+    // ほかの物は、当たったら下へ押されるだけ（上の空きへ移したり、横へ伸ばしたりしない）。
+    // 動かした後の形が読める方を先にする（Grafana・Metabase のグリッドと同じ。v0.11.0 の 11 回目の評価）。
+    // 抜けた所の空きは、Ctrl+Z か、空きを詰めるボタンで（close_gaps）
     v
+}
+
+/// 動かした i が、同じ段（上の端がそろった帯）に並ぶ物だけに当たったときの並べ方（v0.11.0 の評価: 引くと全体が組み替わる）。
+/// - 帯に入る幅があれば、帯の中で並べ替える（i を落とした所の順に入れ、左から詰める。高さは帯にそろえる）。
+/// - 入らなければ、帯の上に i だけの段（端から端まで）を差し込み、帯から下を i の高さだけ下げる（帯の形は崩さない）。
+///
+/// Web のダッシュボードで札を並べ替えるときと同じく、動くのはその帯（と下の物）だけ。当てはまらなければ false。
+fn into_band(v: &mut [Rect], mins: &[(u8, u16)], i: usize, before: Rect) -> bool {
+    let t = v[i];
+    let hit: Vec<usize> = (0..v.len()).filter(|&j| j != i && v[j].overlaps(&t)).collect();
+    let Some(&first) = hit.first() else { return false };
+    let y0 = v[first].y;
+    if hit.iter().any(|&j| v[j].y != y0) {
+        return false;
+    }
+    let mut band: Vec<usize> = (0..v.len()).filter(|&j| j != i && v[j].y == y0).collect();
+    let width: u16 = band.iter().map(|&j| v[j].w as u16).sum::<u16>() + t.w as u16;
+    if width <= COLS as u16 {
+        // 落とした所（中心）より右に中心がある物の前に入れる
+        let centre = |r: &Rect| r.x as u16 * 2 + r.w as u16;
+        band.sort_by_key(|&j| v[j].x);
+        let at = band.iter().position(|&j| centre(&v[j]) > centre(&t)).unwrap_or(band.len());
+        // 同じ帯の中で、並びの順が変わらない少しの動き（横へ 1 升など）は、ここでは扱わない（ふだんの寄せ方に任せる）
+        if before.y == y0 && at == band.iter().filter(|&&j| v[j].x < before.x).count() {
+            return false;
+        }
+        band.insert(at, i);
+        // 帯の物が同じ高さなら、入れた物もその高さに（並んだ札の上下の端をそろえる。最小の高さは守る）
+        let h = v[first].h;
+        if band.iter().filter(|&&j| j != i).all(|&j| v[j].h == h) && h >= mins.get(i).map_or(1, |m| m.1) {
+            v[i].h = h;
+        }
+        let mut x = 0;
+        for &j in &band {
+            v[j] = Rect { x, y: y0, ..v[j] };
+            x += v[j].w;
+        }
+    } else if t.y < y0 {
+        // 帯より上の端で離した（少し下げただけ）なら、ここでは扱わない（元の所へ戻る）
+        return false;
+    } else {
+        // 帯の上に段を差し込む: 帯から下の物（i 以外）を i の高さだけ下げる
+        let dh = t.h;
+        for (j, r) in v.iter_mut().enumerate() {
+            if j != i && r.y >= y0 {
+                r.y += dh;
+            }
+        }
+        // 差し込んだ段は端から端まで（横に空きを残すと、下の帯の物がそこへ上がって帯が崩れる）
+        v[i] = Rect { x: 0, y: y0, w: COLS, h: t.h };
+    }
+    true
 }
 
 /// 動かした i が 1 つの物にだけ重なり、その物が i の元の所（左上）にそのまま入るなら、入れ替える。
 /// 数字のパネルどうしのように、同じ大きさの物を並べ替えるとき、押し下げて段を崩さない。
-fn swap_into(v: &mut [Rect], i: usize, before: Rect) {
+fn swap_into(v: &mut [Rect], i: usize, before: Rect) -> bool {
     let hit: Vec<usize> = (0..v.len()).filter(|&j| j != i && v[j].overlaps(&v[i])).collect();
-    let [j] = hit[..] else { return };
+    let [j] = hit[..] else { return false };
     let spot = Rect { x: before.x.min(COLS - v[j].w), y: before.y, ..v[j] };
     let free = !spot.overlaps(&v[i]) && !(0..v.len()).any(|k| k != i && k != j && v[k].overlaps(&spot));
     if free {
         v[j] = spot;
     }
+    free
 }
 
 /// 空きを埋める（v0.10.0。置いた・外した・広げた後に、パネルの間に空きを残さない）。上げてから伸ばす。
@@ -198,24 +263,6 @@ pub fn stretch_into_holes(v: &mut [Rect], may: impl Fn(usize) -> bool, grow_down
             }
             break;
         }
-    }
-}
-
-/// i の横に、升の端まで空いている所が続き、その下に物がある（＝穴になる）なら、i をその端まで伸ばす。
-fn stretch_to_edge(v: &mut [Rect], i: usize) {
-    let r = v[i];
-    let free_col = |v: &[Rect], x: u8| {
-        let c = Rect { x, w: 1, ..r };
-        let below = v.iter().any(|o| o.y >= r.bottom() && o.x <= x && x < o.x + o.w);
-        !v.iter().enumerate().any(|(j, o)| j != i && o.overlaps(&c)) && below
-    };
-    let (right, left) = ((r.x + r.w..COLS).all(|x| free_col(v, x)), (0..r.x).all(|x| free_col(v, x)));
-    if r.x + r.w < COLS && right {
-        v[i].w = COLS - r.x;
-    }
-    if r.x > 0 && left {
-        v[i].w += r.x;
-        v[i].x = 0;
     }
 }
 
@@ -344,17 +391,10 @@ mod tests {
         assert_eq!(out[5], r(0, 0, 8, 9), "落とした所に置く");
         assert_eq!(out[2], v[2], "当たらない物は動かない");
         assert_eq!(out[3], v[3]);
-        // 当たった物は、下へ押すのでなく、収まる上の空き（落とした物の横）へ移る（v0.10.0）
-        assert!(out[0].y < 9 && out[1].y < 9, "{out:?}");
-        assert_eq!((out[0].h, out[1].h), (5, 5), "高さは変えない（隙間は横へ伸ばして埋める）");
-        let pushed_down = {
-            let mut w = v.clone();
-            w[5] = r(0, 0, 8, 9);
-            compact(&mut w, Some(5));
-            w
-        };
-        assert!(holes(&out) < holes(&pushed_down), "{} / {}", holes(&out), holes(&pushed_down));
-        assert!(holes(&out) <= 48, "{out:?}");
+        // 当たった物は下へ押されるだけで、大きさは変えない（v0.11.0: 動かした後の形が読める方を先に）
+        assert!(out[0].y >= 9 && out[1].y >= 9, "{out:?}");
+        assert_eq!((out[0].w, out[0].h, out[1].w, out[1].h), (6, 5, 6, 5), "{out:?}");
+        assert_eq!(out[4].w, 16, "押された物の幅は変わらない");
     }
 
     /// 1 画面に収める: 余りのある物から低くして、段の数を cap 以下にする。最小の大きさは守り、並びの頭はそろったまま。
@@ -404,6 +444,25 @@ mod tests {
         let v = vec![r(0, 0, 24, 4), r(0, 4, 24, 4)];
         assert_eq!(arrange(&v, &[(1, 1); 2], 0, r(0, 6, 24, 4)), vec![r(0, 4, 24, 4), r(0, 0, 24, 4)]);
         assert_eq!(arrange(&v, &[(1, 1); 2], 0, r(0, 2, 24, 4)), v);
+    }
+
+    /// 同じ帯の中で、幅の違う物の前へ引くと、帯の中で並べ替わる（ほかの帯は動かない。v0.11.0）。
+    #[test]
+    fn dragging_within_a_band_reorders_only_that_band() {
+        let v = vec![r(0, 0, 24, 4), r(0, 4, 17, 8), r(17, 4, 7, 8), r(0, 12, 24, 6)];
+        let out = arrange(&v, &[(4, 4); 4], 2, r(0, 4, 7, 8));
+        assert_eq!(out, vec![r(0, 0, 24, 4), r(7, 4, 17, 8), r(0, 4, 7, 8), r(0, 12, 24, 6)]);
+    }
+
+    /// 入りきらない帯へ落とすと、帯の上に段を差し込み、帯は崩さない（v0.11.0）。
+    #[test]
+    fn dropping_into_a_full_band_inserts_a_row_above_it() {
+        let v = vec![r(0, 0, 6, 4), r(6, 0, 6, 4), r(12, 0, 6, 4), r(18, 0, 6, 4), r(0, 4, 17, 8), r(17, 4, 7, 8)];
+        let out = arrange(&v, &[(4, 4); 6], 0, r(2, 5, 6, 4));
+        no_overlap(&out);
+        assert_eq!((out[4].y, out[5].y), (out[4].y, out[4].y), "帯の 2 つは同じ段のまま");
+        assert_eq!((out[4].x, out[4].w, out[5].x, out[5].w), (0, 17, 17, 7), "帯の形は変わらない");
+        assert!(out[0].bottom() <= out[4].y && out[0].w == COLS, "落とした物は帯の上の、端から端までの段に: {out:?}");
     }
 
     #[test]
@@ -466,8 +525,8 @@ mod tests {
         assert_eq!(fit_row(960.0, 30), Some(32.0));
         assert_eq!(fit_row(960.0, 36), Some(960.0 / 36.0));
         assert_eq!(fit_row(960.0, 40), None, "24px の段は細かすぎる（数字のパネルが切れる）");
-        assert_eq!(fit_row(960.0, 4), Some(240.0), "少ないパネルでも画面を埋める（下に空きを残さない）");
-        assert_eq!(fit_row(960.0, 2), Some(FIT_MAX), "1〜2 段だけの極端な形は大きくしすぎない");
+        assert_eq!(fit_row(960.0, 20), Some(48.0), "少し少ないなら画面を埋める");
+        assert_eq!(fit_row(960.0, 4), Some(FIT_MAX), "少ないパネルを縦長に伸ばしすぎない");
         assert_eq!(fit_row(960.0, 0), Some(ROW_PX));
     }
 
@@ -506,7 +565,7 @@ mod tests {
         }
     }
 
-    /// 縮めた分は横の物が使う（穴を残さない）。置いた物の横に端まで続く隙間が残るなら、置いた物を端まで伸ばす。
+    /// 縮めた分は、同じ段の横の物が使う（穴を残さない）。
     #[test]
     fn shrinking_gives_the_room_to_the_neighbour_and_drops_snap_to_the_edge() {
         let rects = vec![r(0, 0, 16, 5), r(16, 0, 8, 5), r(0, 5, 24, 4)];
@@ -515,14 +574,5 @@ mod tests {
         assert_eq!(out[0], r(0, 0, 10, 5), "縮めた物はその大きさ");
         assert_eq!(out[1], r(10, 0, 14, 5), "横の物が縮めた分へ伸びる");
         assert_eq!(holes(&out), 0, "{out:?}");
-        // 右の端に 2 列だけ残して置くと、端まで伸ばす（2 列の隙間は何も入らない）
-        let rects = vec![r(0, 0, 12, 4), r(12, 0, 12, 4), r(0, 4, 24, 6)];
-        let out = arrange(&rects, &mins, 0, r(10, 0, 12, 4));
-        assert_eq!(holes(&out), 0, "{out:?}");
-        for (k, a) in out.iter().enumerate() {
-            for b in &out[k + 1..] {
-                assert!(!a.overlaps(b), "{out:?}");
-            }
-        }
     }
 }

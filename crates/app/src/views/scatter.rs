@@ -69,11 +69,17 @@ pub fn scatter(p: &Panel, s: &Scatter, order: &[(String, usize)], b: &Board, bod
     let split = p.split.clone().unwrap_or_default();
     // 点の色（絞り込みの外の色は淡く）
     let colours = inks(&s.keys, order);
+    // 点が多いほど淡くする（重なった所が濃く見え、どこに集まっているかが読める。v0.11.0 の評価: 点が塗りつぶしになる）
+    let solid = match s.x.len() {
+        0..=300 => 0.6,
+        301..=1500 => 0.36,
+        _ => 0.24,
+    };
     let inks: Vec<gpui::Hsla> = (0..s.keys.len().max(1))
         .map(|j| {
             let base = colours.get(j).copied().unwrap_or(pal::DATA);
             let soft = !s.keys.is_empty() && faded(b, &split, &s.keys[j]);
-            alpha(base, if soft { 0.12 } else { 0.55 })
+            alpha(base, if soft { 0.1 } else { solid })
         })
         .collect();
     let pts: Vec<(f32, f32, u8)> =

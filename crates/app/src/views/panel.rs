@@ -173,7 +173,8 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
                 .absolute()
                 .left(u(-15.))
                 .top(u(GRIP_TOP))
-                .opacity(0.35)
+                // 乗せたときだけ出す（いつも出ていると、どのカードにも印が並んでうるさい。v0.11.0 の 12 回目の評価）
+                .opacity(0.)
                 .group_hover("panel", |s| s.opacity(1.))
                 .child(icon(Ico::Grip, 13.).text_color(c(pal::FAINT))),
         )
@@ -184,10 +185,11 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
                 .flex_1()
                 .min_w_0()
                 .child(
+                    // 数字のパネルは、見出しを控えめにして大きな数を主役にする（見出しと数が同じ強さだと、目が数に止まらない）
                     div()
                         .text_size(u(fs::MD))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(pal::TXT))
+                        .font_weight(if p.view == View::Kpi { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
+                        .text_color(c(if p.view == View::Kpi { pal::SUB } else { pal::TXT }))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
@@ -234,7 +236,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             })
             .child(
                 btn_icon(("edit", id), Ico::Edit)
-                    .when(!editing, |d| d.opacity(0.45).group_hover("panel", |s| s.opacity(1.)))
+                    .when(!editing, |d| d.opacity(0.).group_hover("panel", |s| s.opacity(1.)))
                     .tooltip(tip("設定（見せ方・数え方・列）"))
                     .on_click(move |_, _, cx| state(cx).update(cx, |s, cx| s.set_editing(Some(id), cx))),
             ),
@@ -252,7 +254,12 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             View::Slicer => super::slicer::slicer(p, series, b, body_h, size.1),
             _ => {
                 let labels = series.keys.iter().map(|k| k.text(series.bucket)).collect();
-                let line = Line { name: p.measure.label(), values: series.values.clone(), color: pal::DATA, soft: false };
+                let line = Line {
+                    name: p.measure.label(),
+                    values: series.values.clone(),
+                    color: crate::theme::measure_ink(&p.measure),
+                    soft: false,
+                };
                 let through = series.through.map(|t| gb_core::time::short(t, t));
                 charts::trend(
                     SharedString::from(format!("trend-{id}")),
@@ -262,7 +269,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
             }
         },
         Some(Out::Cross { cross: x, ratio }) => match p.view {
-            View::Bar => cross::stacked_bars(p, x, order, *ratio, b, body_h, size.1),
+            View::Bar => cross::stacked_bars(p, x, order, *ratio, b, body_h, size),
             View::Column | View::Line => cross::trend(p, x, order, *ratio, b, body_h),
             _ => cross::table(p, x, *ratio, b, p.measure.agg.additive(), body_h, size.1),
         },
@@ -273,7 +280,7 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         Some(Out::Hist(h)) => {
             let labels = h.edges.iter().take(h.counts.len()).map(|e| gb_core::fmt::grouped(*e, h.digits)).collect();
             let values = h.counts.iter().map(|c| Some(*c as f64)).collect();
-            let line = Line { name: "行の数".into(), values, color: pal::DATA, soft: false };
+            let line = Line { name: "行の数".into(), values, color: crate::theme::measure_ink(&p.measure), soft: false };
             charts::trend(
                 SharedString::from(format!("hist-{id}")),
                 Points { labels, lines: vec![line], ratio: false, unit: "行".into(), through: None, height: body_h },
@@ -299,7 +306,8 @@ pub fn panel(p: &Panel, out: Option<&Out>, b: &Board, seen: &Seen, editing: bool
         .border_1()
         .border_color(if editing { c(pal::ACC) } else { c(pal::LINE2) })
         .shadow(lift(if editing { Lift::Raised } else { Lift::Card }))
-        .hover(|s| s.border_color(c(pal::LINE)))
+        // 指を乗せた面は少し浮く（押せる・引ける面だと、触れる前に分かる。Web の画面と同じ手ざわり）
+        .hover(|s| s.border_color(c(pal::LINE)).shadow(lift(Lift::Raised)))
         .overflow_hidden()
         .opacity(if stale { 0.7 } else { 1. })
         .relative()
@@ -483,7 +491,9 @@ fn no_rows(id: u64, b: &Board) -> impl IntoElement + use<> {
 
 /// tight: 中身が低い（比べの言葉を数字の横の 1 行へ。小さな推移は出さない）。
 fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoElement + use<> {
-    let with_spark = wide && !tight;
+    // 小さな推移の線は、数字の横の空いた幅に置く（低いパネルでも。Web のダッシュボードの数字のカードと同じく、
+    // 数だけでなく流れも一目で。v0.11.0 の 11 回目の評価）
+    let with_spark = k.spark.len() >= 2;
     let delta = match (k.value, k.prev, compare_words(&b.period)) {
         (Some(now), Some(prev), Some(words)) => {
             let arrow = if now > prev {
@@ -555,13 +565,20 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoEleme
                         )
                         .when_some(num_tip, |d, t| d.tooltip(tip(t))),
                 )
-                .child(div().flex_1().min_w_0())
-                .when(with_spark, |d| {
-                    d.child(div().w(u(96.)).h(u(30.)).flex_shrink(1.).min_w_0().child(charts::spark(k.spark.clone(), k.spark_partial)))
-                })
+                .child(div().flex_1().min_w_0().flex().justify_center().when(with_spark, |d| {
+                    d.child(div().w_full().max_w(u(120.)).h(u(30.)).child(charts::spark(
+                        k.spark.clone(),
+                        k.spark_partial,
+                        crate::theme::measure_ink(&p.measure),
+                    )))
+                }))
                 // 低いパネル: 増減と比べの元を 2 行で数字の右に（1 行に詰めると比べの元が切れる）。
                 // 低くて狭いパネルでは入らないので出さず、数字に指を乗せると出す（「›」だけの切れ端を見せない）
-                .when(tight && wide, |d| d.children(delta.clone().map(|(ch, from)| delta_block(ch, from, true)))),
+                .when(tight && wide, |d| d.children(delta.clone().map(|(ch, from)| delta_block(ch, from, true))))
+                // 狭いとき（設定を開いた間など）も、増減の札だけは残す（比べが消えると読めない。比べの元は吹き出し）
+                .when(tight && !wide, |d| {
+                    d.children(delta.clone().filter(|(ch, _)| !ch.is_empty()).map(|(ch, _)| delta_block(ch, String::new(), true)))
+                }),
         )
         .when(!tight, |d| {
             d.child(
@@ -576,7 +593,15 @@ fn kpi(p: &Panel, k: &Kpi, b: &Board, wide: bool, tight: bool) -> impl IntoEleme
 
 /// 増減（濃く）と比べの元（控え）。stacked なら 2 行で右寄せ。増減は良し悪しを色で言わない（theme の決め）。
 fn delta_block(change: String, from: String, stacked: bool) -> gpui::Div {
-    let ch = div().text_size(u(fs::SM)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal::TXT)).whitespace_nowrap().child(change);
+    // 増減は小さな札（丸い地）に載せる。色は付けない（良し悪しは数える物で逆になるので、theme の決め）
+    let ch = div()
+        .when(!change.is_empty(), |d| d.px(u(7.)).py(u(1.)).rounded_full().bg(c(pal::SURFACE)).border_1().border_color(c(pal::LINE2)))
+        .text_size(u(fs::SM))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(pal::TXT))
+        .whitespace_nowrap()
+        .nums()
+        .child(change);
     let from = div().text_size(u(fs::XS)).text_color(c(pal::SUB)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(from);
     if stacked {
         div().flex().flex_col().flex_shrink(1.).min_w_0().overflow_hidden().items_end().gap(u(1.)).child(ch).child(from)
@@ -612,14 +637,15 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32, panel_h: f32
     let label_w = label_width(&names);
     let rows = Rows::fit(names.len(), body_h, BAR_ROW, BAR_ROW_MIN);
     let rh = rows.h;
+    let ink = crate::theme::measure_ink(&p.measure);
     let row = |label: String, v: Option<f64>, picked: bool, faded: bool| {
         let frac = (v.unwrap_or(0.0) / max).clamp(0.0, 1.0) as f32;
         let bar = if picked {
             c(pal::PICK)
         } else if faded {
-            c(pal::DATA_SOFT)
+            crate::theme::soft(ink)
         } else {
-            c(pal::DATA)
+            c(ink)
         };
         div()
             .flex()
@@ -645,10 +671,10 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32, panel_h: f32
             .child(
                 div()
                     .flex_1()
-                    .h(u((rh * 0.5).round().clamp(8.0, 12.0)))
-                    .rounded(u(3.))
+                    .h(u((rh * 0.42).round().clamp(7.0, 10.0)))
+                    .rounded_full()
                     .bg(c(pal::LINE2))
-                    .child(div().h_full().w(relative(frac)).min_w(u(2.)).rounded(u(3.)).bg(bar)),
+                    .child(div().h_full().w(relative(frac)).min_w(u(4.)).rounded_full().bg(bar)),
             )
             .child(
                 div()
@@ -666,10 +692,12 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32, panel_h: f32
         let label = k.text(None);
         let picked = b.is_picked(&group, &label);
         let (g, l) = (group.clone(), label.clone());
+        // 吹き出しは値を先に（Web のグラフの札と同じ）。押すとどうなるかは 2 行目に
+        let value = format!("{label}　{}{}", value_text(*v, ratio), unit(p));
         let hint = if picked {
-            format!("「{label}」の絞り込みを外す")
+            format!("{value}\n押すと、この絞り込みを外す")
         } else {
-            format!("「{label}」でボード全体を絞る（もう 1 度押すと外す）")
+            format!("{value}\n押すと、ボード全体をこの値で絞る（もう 1 度押すと外す）")
         };
         list = list.child(
             row(label, *v, picked, sliced && !picked)
@@ -774,7 +802,8 @@ fn table(id: u64, r: &gb_core::eval::Rows, body_h: f32) -> impl IntoElement + us
             .when(head, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(c(pal::SUB)))
             .child(text)
     };
-    let header = div().flex().h(u(28.)).items_center().border_b_1().border_color(c(pal::LINE)).text_size(u(fs::SM)).children(
+    // 見出しの行は淡い地の帯（Web の表と同じ。中身の行と見分けやすい）、行は指を乗せると色が付く
+    let header = div().flex().h(u(28.)).items_center().rounded(u(6.)).bg(c(pal::SURFACE)).text_size(u(fs::SM)).children(
         r.columns.iter().zip(&numeric).map(|((n, k), &num)| {
             let mark = match k {
                 Kind::Time => "時 ",
@@ -789,12 +818,15 @@ fn table(id: u64, r: &gb_core::eval::Rows, body_h: f32) -> impl IntoElement + us
     let rows =
         div().id(("rows", id)).h(u(whole * ROW_H)).flex_none().overflow_y_scroll().children(r.cells.iter().enumerate().map(|(i, row)| {
             div()
+                .id(("row", id * 100_000 + i as u64))
                 .flex()
                 .h(u(ROW_H))
                 .items_center()
                 .text_size(u(fs::SM))
                 .text_color(c(pal::TXT))
-                .when(i % 2 == 1, |d| d.bg(c(pal::SURFACE)))
+                .border_b_1()
+                .border_color(c(pal::LINE2))
+                .hover(|s| s.bg(alpha(pal::ACC, 0.05)))
                 .children(row.iter().zip(&numeric).map(|(t, &num)| cell(t.clone(), num, false)))
         }));
     let foot = if r.total > r.cells.len() {

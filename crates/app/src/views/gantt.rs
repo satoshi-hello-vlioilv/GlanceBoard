@@ -22,6 +22,8 @@ use std::rc::Rc;
 
 /// 1 段の高さ（px）。
 const LEVEL_H: f32 = 18.0;
+/// 詰めたときの 1 段の高さの下限（px。棒が線にならない太さ）。
+const LEVEL_MIN: f32 = 9.0;
 /// 目盛り 1 つの最小の幅（px。これより細かいと、終わりの側から入る分だけ見せる）。
 const UNIT_MIN: f32 = 14.0;
 /// 軸の字の帯の高さ（px）。
@@ -173,9 +175,11 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
     let unit = track_w / all_ticks.len().max(1) as f32;
     let every = (label_px(g.bucket) / unit).ceil().max(1.0) as usize;
     let line_every = (6.0 / unit).ceil().max(1.0) as usize;
-    // 棒が細かすぎて字も入らず、段が重なって粒の壁になるなら、棒の代わりに区切りごとの本数を濃さで見せる
-    // （読めない棒を並べない。目盛りを細かくすると棒に戻る。v0.10.0 の 8 回目の評価）
-    let dense = is_dense(g, span, track_w);
+    // 粗い目盛りを選んで、棒が細かすぎて字も入らず、段が重なって粒の壁になるなら、棒の代わりに区切りごとの本数を濃さで見せる
+    // （読めない棒を並べない。目盛りを細かくすると棒に戻る。v0.10.0 の 8 回目の評価）。
+    // 目盛りが自動なら、いつも棒（ガントにしたら、まず棒が見える。9 回目の評価）。
+    // 決めるのは全部の棒の長さで（送った所で描き方が変わらない）
+    let dense = p.bucket.is_some() && is_dense(g, span, track_w);
     let cells = dense.then(|| counts(g, span, (track_w / CELL_PX).floor().max(1.0) as usize));
 
     // 軸の字（重ならない間隔ごと）
@@ -207,7 +211,13 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
                 .map(|l| div().absolute().top_0().bottom_0().left(relative(frac(l))).w(u(2.)).bg(alpha(pal::PICK, 0.8))),
         );
 
-    let row_h = |levels: u16| if dense { DENSE_H } else { levels as f32 * LEVEL_H + 6.0 };
+    let room = body_h - if g.keys.is_empty() || dense { 0.0 } else { 26.0 } - if cut.is_some() { 58.0 } else { 0.0 } - AXIS_H - 22.0 - 24.0;
+    // 段の高さは、行がまるごと入るよう LEVEL_MIN まで詰める（重なった棒の多い行が 1 つで中身を占め、ほかの行が隠れない。
+    // 横棒と同じく、詰めて全部を見せ、それでも入らない分だけ「あと n 行」。v0.11.0）。詰めて字が入らない段では、字は吹き出しに
+    let levels: f32 = g.lanes.iter().map(|l| l.levels as f32).sum::<f32>().max(1.0);
+    let lh = ((room - 6.0 * g.lanes.len() as f32) / levels).clamp(LEVEL_MIN, LEVEL_H);
+    let labels = lh >= 15.0;
+    let row_h = |levels: u16| if dense { DENSE_H } else { levels as f32 * lh + 6.0 };
     let lane_names = div().flex_none().w(u(label_w)).flex().flex_col().children(g.lanes.iter().enumerate().map(|(i, lane)| {
         let name = names[i].clone();
         let picked = lane.key.is_value() && b.is_picked(&group, &name);
@@ -274,8 +284,8 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
                     .left(relative(l))
                     .w(relative((r - l).max(0.0)))
                     .min_w(u(2.))
-                    .top(u(bar.level as f32 * LEVEL_H + 4.))
-                    .h(u(LEVEL_H - 3.))
+                    .top(u(bar.level as f32 * lh + 4.))
+                    .h(u(lh - 3.))
                     .rounded(u(3.))
                     .when(bar.open, |d| d.rounded_r(u(0.)))
                     .bg(if soft {
@@ -288,12 +298,12 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
                     .overflow_hidden()
                     .px(u(4.))
                     .text_size(u(fs::XS))
-                    .line_height(u(LEVEL_H - 3.))
+                    .line_height(u(lh - 3.))
                     .text_color(c(pal::PANE))
                     .whitespace_nowrap()
                     // 入らない字は「…」で切る（途中で黙って切れると、別のロット番号に読める）
                     .text_ellipsis()
-                    .when_some(bar.label.clone().filter(|_| w_px >= LABEL_MIN_PX), |d, t| d.child(t))
+                    .when_some(bar.label.clone().filter(|_| labels && w_px >= LABEL_MIN_PX), |d, t| d.child(t))
                     .tooltip(tip(bar_tip(bar, &names[i], split_word.filter(|_| p.split.is_some()))))
             }))
             .into_any_element()
@@ -304,7 +314,6 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
 
     let mut note = vec![];
     // 行は、まるごと入るだけ見せる（下の端で棒が半分に切れない）。入らない行は「あと n 行を見る」で伸ばす
-    let room = body_h - if g.keys.is_empty() || dense { 0.0 } else { 26.0 } - if cut.is_some() { 58.0 } else { 0.0 } - AXIS_H - 22.0 - 24.0;
     let heights: Vec<f32> = g.lanes.iter().map(|l| row_h(l.levels)).collect();
     let (mut shown_h, mut shown) = (0.0, 0);
     for h in &heights {
@@ -366,16 +375,10 @@ pub fn gantt(p: &Panel, g: &Gantt, order: &[(String, usize)], b: &Board, size: (
 const CELL_PX: f32 = 26.0;
 const DENSE_H: f32 = 30.0;
 
-/// 棒の真ん中の太さが字の入らない細さで、しかも段が 4 つ以上重なる行がある（粒の壁になる）。
+/// 棒の真ん中の太さ（今の目盛りの尺で、全部の棒から）が字の入らない細さで、しかも段が 4 つ以上重なる行がある（粒の壁になる）。
 fn is_dense(g: &Gantt, span: (i64, i64), track_w: f32) -> bool {
     let len = (span.1 - span.0).max(1) as f32;
-    let widths: Vec<f32> = g
-        .lanes
-        .iter()
-        .flat_map(|l| &l.bars)
-        .filter(|b| b.to > span.0 && b.from < span.1)
-        .map(|b| (b.to.min(span.1) - b.from.max(span.0)) as f32 / len * track_w)
-        .collect();
+    let widths: Vec<f32> = g.lanes.iter().flat_map(|l| &l.bars).map(|b| (b.to - b.from).max(0) as f32 / len * track_w).collect();
     if widths.is_empty() {
         return false;
     }
@@ -433,16 +436,8 @@ fn dense_lane(
                 .bottom(u(4.))
                 .px(u(1.))
                 .child(
-                    div()
-                        .size_full()
-                        .rounded(u(3.))
-                        .bg(alpha(pal::DATA, a))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(u(fs::XS))
-                        .text_color(c(if a > 0.5 { pal::PANE } else { pal::TXT }))
-                        .child(cnt.to_string()),
+                    // 濃さだけで見せる（升ごとに数を書くと表計算の升目に見え、濃淡が読めない。数は乗せると出る。v0.11.0）
+                    div().size_full().rounded(u(4.)).bg(alpha(pal::DATA, a)),
                 )
                 .tooltip(tip(format!("{name} · {}: {cnt} 本", time::date_span(from, to - 1))))
         }),
@@ -492,7 +487,9 @@ fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Sta
                 .child(format!("{} 〜 {}", g.bucket.label_of(first), g.bucket.label_of(last))),
         )
         .child(
+            // 送り方（ホイール）は吹き出しに（狭い窓で字が切れない。v0.11.0 の評価）
             div()
+                .id("gspan")
                 .text_size(u(fs::XS))
                 .text_color(c(pal::FAINT))
                 .whitespace_nowrap()
@@ -500,11 +497,8 @@ fn nav(id: u64, g: &Gantt, k: &Cut, span: (i64, i64), label_w: f32) -> gpui::Sta
                 .text_ellipsis()
                 .min_w_0()
                 .flex_1()
-                .child(format!(
-                    "{}分を表示（全 {}）· 横のホイール・Shift＋ホイールでも送れます",
-                    time::span_words(span.1 - span.0),
-                    time::span_words(g.span.1 - g.span.0)
-                )),
+                .tooltip(crate::widgets::tip("横のホイール・Shift＋ホイール・「前へ」「次へ」で送れます"))
+                .child(format!("{}分を表示（全 {}）", time::span_words(span.1 - span.0), time::span_words(g.span.1 - g.span.0))),
         )
         .when(!k.at_end(), |d| {
             d.child(go("glatest", (None, "最新へ", Some(Ico::Latest)), false, t.len() as isize, "いちばん新しい所へ戻る"))
