@@ -692,10 +692,12 @@ fn bars(p: &Panel, s: &Series, ratio: bool, b: &Board, body_h: f32, panel_h: f32
         let label = k.text(None);
         let picked = b.is_picked(&group, &label);
         let (g, l) = (group.clone(), label.clone());
+        // 吹き出しは値を先に（Web のグラフの札と同じ）。押すとどうなるかは 2 行目に
+        let value = format!("{label}　{}{}", value_text(*v, ratio), unit(p));
         let hint = if picked {
-            format!("「{label}」の絞り込みを外す")
+            format!("{value}\n押すと、この絞り込みを外す")
         } else {
-            format!("「{label}」でボード全体を絞る（もう 1 度押すと外す）")
+            format!("{value}\n押すと、ボード全体をこの値で絞る（もう 1 度押すと外す）")
         };
         list = list.child(
             row(label, *v, picked, sliced && !picked)
