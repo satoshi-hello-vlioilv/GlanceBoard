@@ -35,6 +35,8 @@ pub fn icon() -> Arc<Image> {
 /// 窓を開く前に 1 度だけ呼ぶ（部品・色・キー）。
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
+    // 部品の言葉（暦の曜日・月の名前など）を日本語に
+    gpui_component::set_locale("ja");
     theme::apply(cx);
     views::bind_keys(cx);
 }

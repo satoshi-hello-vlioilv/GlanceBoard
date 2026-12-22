@@ -116,19 +116,15 @@ pub fn arrange_with(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect, 
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
-    // 押された物は、そのまま入る上の空きへ移す。それでも同じ段に残る隙間は、押された物を横へ伸ばして埋める
-    // （押されていない物の大きさは変えない。縦には伸ばさない: 中が空いたパネルになる。影に同じ形を見せるので、結果は読める）
-    lift_into_holes(&mut v, Some(i));
-    // 伸ばしてよいのは、押された物と、動かした物・縮めた物が抜けた段に並んでいた物（抜けた所に穴を残さない。
-    // 縮めたときも同じ: 狭めた分は横の物が使う。v0.10.0 の 8 回目の評価）
-    let vacated = !target.covers(&before);
-    let may: Vec<bool> =
-        (0..v.len()).map(|j| j != i && (v[j] != rects[j] || (vacated && v[j].y < before.bottom() && before.y < v[j].bottom()))).collect();
-    stretch_into_holes(&mut v, |j| may[j], false);
-    // 置いた物の横に、端まで続く細い空きが残るなら、置いた物を端まで伸ばす（端に使えない隙間を残さない）
-    stretch_to_edge(&mut v, i);
-    // 最後に全部を上へ寄せる（落とした後の整え〈Board::settle〉と同じ形にする。影＝結果）
-    compact(&mut v, None);
+    // 大きさだけを変えた（縮めた）ときは、同じ段に並ぶ物が空いた幅を使う（その段の中だけ。読める動き）
+    if (before.x, before.y) == (target.x, target.y) && !target.covers(&before) {
+        let band = |r: &Rect| r.y < before.bottom() && before.y < r.bottom();
+        let may: Vec<bool> = (0..v.len()).map(|j| j != i && band(&v[j]) && band(&rects[j])).collect();
+        stretch_into_holes(&mut v, |j| may[j], false);
+    }
+    // ほかの物は、当たったら下へ押されるだけ（上の空きへ移したり、横へ伸ばしたりしない）。
+    // 動かした後の形が読める方を先にする（Grafana・Metabase のグリッドと同じ。v0.11.0 の 11 回目の評価）。
+    // 抜けた所の空きは、Ctrl+Z か、空きを詰めるボタンで（close_gaps）
     v
 }
 
@@ -261,24 +257,6 @@ pub fn stretch_into_holes(v: &mut [Rect], may: impl Fn(usize) -> bool, grow_down
     }
 }
 
-/// i の横に、升の端まで空いている所が続き、その下に物がある（＝穴になる）なら、i をその端まで伸ばす。
-fn stretch_to_edge(v: &mut [Rect], i: usize) {
-    let r = v[i];
-    let free_col = |v: &[Rect], x: u8| {
-        let c = Rect { x, w: 1, ..r };
-        let below = v.iter().any(|o| o.y >= r.bottom() && o.x <= x && x < o.x + o.w);
-        !v.iter().enumerate().any(|(j, o)| j != i && o.overlaps(&c)) && below
-    };
-    let (right, left) = ((r.x + r.w..COLS).all(|x| free_col(v, x)), (0..r.x).all(|x| free_col(v, x)));
-    if r.x + r.w < COLS && right {
-        v[i].w = COLS - r.x;
-    }
-    if r.x > 0 && left {
-        v[i].w += r.x;
-        v[i].x = 0;
-    }
-}
-
 /// 段の数を cap 以下にする（1 画面に収める型で、パネルが多くて段が細かくなりすぎるとき。v0.10.0）。
 /// 高さに余り（最小より高い分）のある物を、同じ段に並ぶ物ごと 1 段ずつ低くし、そのたびに上へ寄せる。
 /// 低くして段の数が減る組のうち、余りのいちばん大きい組から。どれを低くしても減らなければやめる（最小の大きさは守る）。
@@ -404,17 +382,10 @@ mod tests {
         assert_eq!(out[5], r(0, 0, 8, 9), "落とした所に置く");
         assert_eq!(out[2], v[2], "当たらない物は動かない");
         assert_eq!(out[3], v[3]);
-        // 当たった物は、下へ押すのでなく、収まる上の空き（落とした物の横）へ移る（v0.10.0）
-        assert!(out[0].y < 9 && out[1].y < 9, "{out:?}");
-        assert_eq!((out[0].h, out[1].h), (5, 5), "高さは変えない（隙間は横へ伸ばして埋める）");
-        let pushed_down = {
-            let mut w = v.clone();
-            w[5] = r(0, 0, 8, 9);
-            compact(&mut w, Some(5));
-            w
-        };
-        assert!(holes(&out) < holes(&pushed_down), "{} / {}", holes(&out), holes(&pushed_down));
-        assert!(holes(&out) <= 48, "{out:?}");
+        // 当たった物は下へ押されるだけで、大きさは変えない（v0.11.0: 動かした後の形が読める方を先に）
+        assert!(out[0].y >= 9 && out[1].y >= 9, "{out:?}");
+        assert_eq!((out[0].w, out[0].h, out[1].w, out[1].h), (6, 5, 6, 5), "{out:?}");
+        assert_eq!(out[4].w, 16, "押された物の幅は変わらない");
     }
 
     /// 1 画面に収める: 余りのある物から低くして、段の数を cap 以下にする。最小の大きさは守り、並びの頭はそろったまま。
@@ -585,7 +556,7 @@ mod tests {
         }
     }
 
-    /// 縮めた分は横の物が使う（穴を残さない）。置いた物の横に端まで続く隙間が残るなら、置いた物を端まで伸ばす。
+    /// 縮めた分は、同じ段の横の物が使う（穴を残さない）。
     #[test]
     fn shrinking_gives_the_room_to_the_neighbour_and_drops_snap_to_the_edge() {
         let rects = vec![r(0, 0, 16, 5), r(16, 0, 8, 5), r(0, 5, 24, 4)];
@@ -594,14 +565,5 @@ mod tests {
         assert_eq!(out[0], r(0, 0, 10, 5), "縮めた物はその大きさ");
         assert_eq!(out[1], r(10, 0, 14, 5), "横の物が縮めた分へ伸びる");
         assert_eq!(holes(&out), 0, "{out:?}");
-        // 右の端に 2 列だけ残して置くと、端まで伸ばす（2 列の隙間は何も入らない）
-        let rects = vec![r(0, 0, 12, 4), r(12, 0, 12, 4), r(0, 4, 24, 6)];
-        let out = arrange(&rects, &mins, 0, r(10, 0, 12, 4));
-        assert_eq!(holes(&out), 0, "{out:?}");
-        for (k, a) in out.iter().enumerate() {
-            for b in &out[k + 1..] {
-                assert!(!a.overlaps(b), "{out:?}");
-            }
-        }
     }
 }

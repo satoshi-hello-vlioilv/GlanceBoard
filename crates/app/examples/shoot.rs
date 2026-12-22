@@ -441,6 +441,19 @@ fn scenes() -> Vec<Scene> {
         ("movebar", true, Some(|_, cx| drop_panel(cx, "設備ごとの件数", |r, _| Rect { x: 0, ..r }))),
         // 数字のパネル（件数）を、推移の帯へ落とした後（帯に入りきらないので、帯の上に段を差し込む。v0.11.0）
         ("kpidrop", true, Some(|_, cx| drop_panel(cx, "件数", |r, b| Rect { x: 4, y: b, ..r }))),
+        // 期間の窓（決まった期間・暦の区切り・範囲の暦。v0.11.0）
+        ("period", true, Some(|window, cx| click_at(window, cx, (147.0, 81.0)))),
+        // 暦の区切り「先月」を選んだ後
+        (
+            "lastmonth",
+            true,
+            Some(|_, cx| {
+                let latest = state(cx).read(cx).out.as_ref().and_then(|o| o.latest);
+                if let Some((_, p)) = gb_core::board::Period::calendar(latest).into_iter().nth(3) {
+                    state(cx).update(cx, |s, cx| s.set_period(p, cx));
+                }
+            }),
+        ),
         ("addpanel", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx)))),
         // 分布: 合金ごとの横棒を、板厚の分布にする（組む欄を開く）
         ("hist", true, Some(|_, cx| hist(cx))),

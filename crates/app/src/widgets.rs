@@ -4,7 +4,7 @@
 
 use crate::theme::{c, fs, pal, u};
 use gpui::prelude::*;
-use gpui::{App, Div, ElementId, FontWeight, SharedString, Stateful, Window, div};
+use gpui::{App, Div, ElementId, FontWeight, SharedString, Stateful, Window, div, px};
 
 /// 字の説明（指を乗せると出る）。`.tooltip(tip("…"))`
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
@@ -352,6 +352,8 @@ pub type Act = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// 選ぶ窓の 1 行。
 pub struct Choice {
+    /// 見出しの行（押せない。一覧を組に分ける）
+    pub head: bool,
     pub label: SharedString,
     /// 列の型の印（列を選ぶとき）
     pub kind: Option<gb_core::table::Kind>,
@@ -363,7 +365,11 @@ pub struct Choice {
 
 impl Choice {
     pub fn new(label: impl Into<SharedString>, on: bool, act: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), kind: None, note: None, on, act: std::rc::Rc::new(act) }
+        Self { head: false, label: label.into(), kind: None, note: None, on, act: std::rc::Rc::new(act) }
+    }
+    /// 一覧の組の見出し（押せない）。
+    pub fn heading(label: impl Into<SharedString>) -> Self {
+        Self { head: true, ..Self::new(label, false, |_, _| {}) }
     }
     pub fn kind(mut self, k: gb_core::table::Kind) -> Self {
         self.kind = Some(k);
@@ -414,11 +420,30 @@ pub fn select(id: impl Into<ElementId>, placeholder: &str, choices: Vec<Choice>)
 
 /// 窓に一覧を出す（select と、上の帯の期間などで同じ形）。押すと選んで閉じる。
 pub fn menu(id: ElementId, trigger: Trigger, choices: Vec<Choice>) -> gpui_component::popover::Popover {
+    menu_with(id, trigger, choices, None)
+}
+
+/// 窓の右に添える物（期間の暦など）。
+pub type Side = std::rc::Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyElement>;
+
+/// menu に、右に添える物をつけた形（Web の期間の選び方: 左に決まった期間、右に暦）。
+pub fn menu_with(id: ElementId, trigger: Trigger, choices: Vec<Choice>, side: Option<Side>) -> gpui_component::popover::Popover {
     let choices = std::rc::Rc::new(choices);
-    gpui_component::popover::Popover::new(id).trigger(trigger).content(move |_, _, cx| {
+    gpui_component::popover::Popover::new(id).trigger(trigger).content(move |_, window, cx| {
         let pop = cx.entity().downgrade();
-        div().id("menu").flex().flex_col().gap(u(1.)).min_w(u(220.)).max_h(u(360.)).overflow_y_scroll().children(
+        let list = div().id("menu").flex().flex_col().gap(u(1.)).min_w(u(220.)).max_h(u(420.)).overflow_y_scroll().children(
             choices.iter().enumerate().map(|(i, ch)| {
+                if ch.head {
+                    return div()
+                        .id(("choice", i))
+                        .px(u(8.))
+                        .pt(u(if i == 0 { 2. } else { 10. }))
+                        .pb(u(4.))
+                        .text_size(u(fs::XS))
+                        .text_color(c(pal::FAINT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(ch.label.clone());
+                }
                 let act = ch.act.clone();
                 let pop = pop.clone();
                 div()
@@ -444,6 +469,12 @@ pub fn menu(id: ElementId, trigger: Trigger, choices: Vec<Choice>) -> gpui_compo
                         }
                     })
             }),
-        )
+        );
+        match &side {
+            Some(f) => {
+                div().flex().gap(u(12.)).child(list).child(div().w(px(1.)).bg(c(pal::LINE2))).child(f(window, cx)).into_any_element()
+            }
+            None => list.into_any_element(),
+        }
     })
 }
