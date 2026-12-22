@@ -8,6 +8,7 @@
 use gb_ui::state::{install, state};
 use gb_ui::views::splash::Splash;
 use gpui::{AppContext, HeadlessAppContext, Window, px, size};
+use gb_core::layout::Rect;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -436,6 +437,10 @@ fn scenes() -> Vec<Scene> {
         ("gantthour", true, Some(|_, cx| _ = gantt(cx, Some(gb_core::time::Bucket::Hour), false))),
         ("ganttback", true, Some(|_, cx| gantt_back(cx))),
         // 「＋ パネルを足す」を押した後（足したパネルまで送り、組む欄を開く）
+        // 横棒（設備ごとの件数）を同じ帯の左の端へ落とした後（帯の中で並べ替わり、ほかの帯は動かない。v0.11.0）
+        ("movebar", true, Some(|_, cx| drop_panel(cx, "設備ごとの件数", |r, _| Rect { x: 0, ..r }))),
+        // 数字のパネル（件数）を、推移の帯へ落とした後（帯に入りきらないので、帯の上に段を差し込む。v0.11.0）
+        ("kpidrop", true, Some(|_, cx| drop_panel(cx, "件数", |r, b| Rect { x: 4, y: b, ..r }))),
         ("addpanel", true, Some(|_, cx| state(cx).update(cx, |s, cx| s.add_panel(None, cx)))),
         // 分布: 合金ごとの横棒を、板厚の分布にする（組む欄を開く）
         ("hist", true, Some(|_, cx| hist(cx))),
@@ -523,5 +528,18 @@ fn main() {
     let _ = std::fs::remove_dir_all(&work);
     if failed > 0 {
         std::process::exit(1);
+    }
+}
+
+/// 見出しが title のパネルを、to（今の置き場所と、2 つ目の帯の上の段）で決めた所へ落とす（落としたときと同じ道）。
+fn drop_panel(cx: &mut gpui::App, title: &str, to: fn(Rect, u16) -> Rect) {
+    let found = state(cx).read(cx).board.as_ref().and_then(|b| {
+        let rects = b.rects();
+        let band = rects.iter().map(|r| r.y).filter(|&y| y > 0).min()?;
+        let i = b.panels.iter().position(|p| p.title() == title)?;
+        Some((b.panels[i].id, to(rects[i], band)))
+    });
+    if let Some((id, at)) = found {
+        state(cx).update(cx, |s, cx| s.place_panel(id, at, cx));
     }
 }

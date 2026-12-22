@@ -100,13 +100,19 @@ pub fn compact(rects: &mut [Rect], pinned: Option<usize>) {
 /// mins はパネルごとの最小の幅・高さ（rects と同じ順）。大きさだけを変えたとき（左上が同じ）、横に並んでいた物を
 /// 同じ段の空いた幅へ縮めて残すのに使う。
 pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Vec<Rect> {
+    arrange_with(rects, mins, i, target, true)
+}
+
+/// arrange の本体。bands: 帯の中の並べ替え・段の差し込み（into_band）をするか（人が引いて動かしたとき。
+/// 写しを下に置くときは、すぐ下にそのままの幅で置きたいのでしない）。
+pub fn arrange_with(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect, bands: bool) -> Vec<Rect> {
     let mut v = rects.to_vec();
     let before = v[i];
     v[i] = target;
     if (before.x, before.y) == (target.x, target.y) {
         make_room_beside(&mut v, mins, i, before);
-    } else {
-        swap_into(&mut v, i, before);
+    } else if !swap_into(&mut v, i, before) && bands {
+        into_band(&mut v, mins, i, before);
     }
     compact(&mut v, Some(i));
     compact(&mut v, None);
@@ -126,16 +132,69 @@ pub fn arrange(rects: &[Rect], mins: &[(u8, u16)], i: usize, target: Rect) -> Ve
     v
 }
 
+/// 動かした i が、同じ段（上の端がそろった帯）に並ぶ物だけに当たったときの並べ方（v0.11.0 の評価: 引くと全体が組み替わる）。
+/// - 帯に入る幅があれば、帯の中で並べ替える（i を落とした所の順に入れ、左から詰める。高さは帯にそろえる）。
+/// - 入らなければ、帯の上に i だけの段（端から端まで）を差し込み、帯から下を i の高さだけ下げる（帯の形は崩さない）。
+///
+/// Web のダッシュボードで札を並べ替えるときと同じく、動くのはその帯（と下の物）だけ。当てはまらなければ false。
+fn into_band(v: &mut [Rect], mins: &[(u8, u16)], i: usize, before: Rect) -> bool {
+    let t = v[i];
+    let hit: Vec<usize> = (0..v.len()).filter(|&j| j != i && v[j].overlaps(&t)).collect();
+    let Some(&first) = hit.first() else { return false };
+    let y0 = v[first].y;
+    if hit.iter().any(|&j| v[j].y != y0) {
+        return false;
+    }
+    let mut band: Vec<usize> = (0..v.len()).filter(|&j| j != i && v[j].y == y0).collect();
+    let width: u16 = band.iter().map(|&j| v[j].w as u16).sum::<u16>() + t.w as u16;
+    if width <= COLS as u16 {
+        // 落とした所（中心）より右に中心がある物の前に入れる
+        let centre = |r: &Rect| r.x as u16 * 2 + r.w as u16;
+        band.sort_by_key(|&j| v[j].x);
+        let at = band.iter().position(|&j| centre(&v[j]) > centre(&t)).unwrap_or(band.len());
+        // 同じ帯の中で、並びの順が変わらない少しの動き（横へ 1 升など）は、ここでは扱わない（ふだんの寄せ方に任せる）
+        if before.y == y0 && at == band.iter().filter(|&&j| v[j].x < before.x).count() {
+            return false;
+        }
+        band.insert(at, i);
+        // 帯の物が同じ高さなら、入れた物もその高さに（並んだ札の上下の端をそろえる。最小の高さは守る）
+        let h = v[first].h;
+        if band.iter().filter(|&&j| j != i).all(|&j| v[j].h == h) && h >= mins.get(i).map_or(1, |m| m.1) {
+            v[i].h = h;
+        }
+        let mut x = 0;
+        for &j in &band {
+            v[j] = Rect { x, y: y0, ..v[j] };
+            x += v[j].w;
+        }
+    } else if t.y < y0 {
+        // 帯より上の端で離した（少し下げただけ）なら、ここでは扱わない（元の所へ戻る）
+        return false;
+    } else {
+        // 帯の上に段を差し込む: 帯から下の物（i 以外）を i の高さだけ下げる
+        let dh = t.h;
+        for (j, r) in v.iter_mut().enumerate() {
+            if j != i && r.y >= y0 {
+                r.y += dh;
+            }
+        }
+        // 差し込んだ段は端から端まで（横に空きを残すと、下の帯の物がそこへ上がって帯が崩れる）
+        v[i] = Rect { x: 0, y: y0, w: COLS, h: t.h };
+    }
+    true
+}
+
 /// 動かした i が 1 つの物にだけ重なり、その物が i の元の所（左上）にそのまま入るなら、入れ替える。
 /// 数字のパネルどうしのように、同じ大きさの物を並べ替えるとき、押し下げて段を崩さない。
-fn swap_into(v: &mut [Rect], i: usize, before: Rect) {
+fn swap_into(v: &mut [Rect], i: usize, before: Rect) -> bool {
     let hit: Vec<usize> = (0..v.len()).filter(|&j| j != i && v[j].overlaps(&v[i])).collect();
-    let [j] = hit[..] else { return };
+    let [j] = hit[..] else { return false };
     let spot = Rect { x: before.x.min(COLS - v[j].w), y: before.y, ..v[j] };
     let free = !spot.overlaps(&v[i]) && !(0..v.len()).any(|k| k != i && k != j && v[k].overlaps(&spot));
     if free {
         v[j] = spot;
     }
+    free
 }
 
 /// 空きを埋める（v0.10.0。置いた・外した・広げた後に、パネルの間に空きを残さない）。上げてから伸ばす。
@@ -405,6 +464,25 @@ mod tests {
         let v = vec![r(0, 0, 24, 4), r(0, 4, 24, 4)];
         assert_eq!(arrange(&v, &[(1, 1); 2], 0, r(0, 6, 24, 4)), vec![r(0, 4, 24, 4), r(0, 0, 24, 4)]);
         assert_eq!(arrange(&v, &[(1, 1); 2], 0, r(0, 2, 24, 4)), v);
+    }
+
+    /// 同じ帯の中で、幅の違う物の前へ引くと、帯の中で並べ替わる（ほかの帯は動かない。v0.11.0）。
+    #[test]
+    fn dragging_within_a_band_reorders_only_that_band() {
+        let v = vec![r(0, 0, 24, 4), r(0, 4, 17, 8), r(17, 4, 7, 8), r(0, 12, 24, 6)];
+        let out = arrange(&v, &[(4, 4); 4], 2, r(0, 4, 7, 8));
+        assert_eq!(out, vec![r(0, 0, 24, 4), r(7, 4, 17, 8), r(0, 4, 7, 8), r(0, 12, 24, 6)]);
+    }
+
+    /// 入りきらない帯へ落とすと、帯の上に段を差し込み、帯は崩さない（v0.11.0）。
+    #[test]
+    fn dropping_into_a_full_band_inserts_a_row_above_it() {
+        let v = vec![r(0, 0, 6, 4), r(6, 0, 6, 4), r(12, 0, 6, 4), r(18, 0, 6, 4), r(0, 4, 17, 8), r(17, 4, 7, 8)];
+        let out = arrange(&v, &[(4, 4); 6], 0, r(2, 5, 6, 4));
+        no_overlap(&out);
+        assert_eq!((out[4].y, out[5].y), (out[4].y, out[4].y), "帯の 2 つは同じ段のまま");
+        assert_eq!((out[4].x, out[4].w, out[5].x, out[5].w), (0, 17, 17, 7), "帯の形は変わらない");
+        assert!(out[0].bottom() <= out[4].y && out[0].w == COLS, "落とした物は帯の上の、端から端までの段に: {out:?}");
     }
 
     #[test]

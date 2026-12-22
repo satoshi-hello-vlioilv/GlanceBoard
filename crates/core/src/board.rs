@@ -719,13 +719,17 @@ impl Board {
     /// パネルを target へ動かした（大きさを変えた）ときの、全部の置き場所（落とす前に見せる形）。
     /// 動くのは同じページのパネルだけ。
     pub fn preview(&self, id: u64, target: Rect) -> Vec<Rect> {
+        self.preview_with(id, target, true)
+    }
+
+    fn preview_with(&self, id: u64, target: Rect, bands: bool) -> Vec<Rect> {
         let mut all = self.rects();
         let Some(i) = self.panels.iter().position(|p| p.id == id) else { return all };
         let idx = self.indices(self.panels[i].page);
         let me = idx.iter().position(|&j| j == i).unwrap_or(0);
         let sub: Vec<Rect> = idx.iter().map(|&j| all[j]).collect();
         let mins: Vec<(u8, u16)> = idx.iter().map(|&j| self.panels[j].view.min_size()).collect();
-        let moved = layout::arrange(&sub, &mins, me, target.fit(self.panels[i].view.min_size()));
+        let moved = layout::arrange_with(&sub, &mins, me, target.fit(self.panels[i].view.min_size()), bands);
         for (&j, r) in idx.iter().zip(moved) {
             all[j] = r;
         }
@@ -777,7 +781,10 @@ impl Board {
             p.title = format!("{}（複製）", p.title);
         }
         self.panels.insert(i + 1, p);
-        self.place(new, Rect { y: at.bottom(), ..at });
+        let rects = self.preview_with(new, Rect { y: at.bottom(), ..at }, false);
+        for (p, r) in self.panels.iter_mut().zip(rects) {
+            p.at = Some(r);
+        }
         Some(new)
     }
 
