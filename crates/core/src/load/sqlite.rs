@@ -140,8 +140,8 @@ fn text_of(v: ValueRef<'_>) -> String {
 pub fn load(path: &Path, table: &str) -> Result<Table, String> {
     let c = open(path)?;
     let mut st = c.prepare(&format!("SELECT * FROM {}", quote(table))).map_err(|e| format!("表「{table}」を読めません: {e}"))?;
-    let names: Vec<String> = st.column_names().into_iter().map(str::to_string).collect();
-    let decls: Vec<String> = st.columns().iter().map(|c| c.decl_type().unwrap_or_default().to_string()).collect();
+    let names: Vec<String> = st.column_names().map(str::to_string).collect();
+    let decls: Vec<String> = st.columns().map(|c| c.decl_type().unwrap_or_default().to_string()).collect();
     let mut accs: Vec<Acc> = names.iter().map(|_| Acc::Empty(0)).collect();
     let mut rows = st.query([]).map_err(|e| format!("表「{table}」を読めません: {e}"))?;
     while let Some(r) = rows.next().map_err(|e| format!("表「{table}」の途中が読めません: {e}"))? {

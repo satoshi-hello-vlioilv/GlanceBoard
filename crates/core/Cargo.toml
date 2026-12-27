@@ -22,6 +22,6 @@ parquet = { version = "=60.2.0", default-features = true }
 arrow-array = "=60.2.0"
 arrow-schema = "=60.2.0"
 # SQLite（exe に組み込む。共有のファイルは読むだけで開く）
-rusqlite = { version = "0.37", features = ["bundled", "column_decltype"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "column_decltype"] }
 
 [dev-dependencies]
